@@ -1,12 +1,12 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
-// 모든 요청에 타임아웃을 건다. AI 생성도 서버가 즉시 202를 주므로 길 필요가 없다.
+// 모든 요청에 타임아웃을 건다. 로드맵 생성은 서버가 즉시 202를 주므로 길 필요가 없다.
 const REQUEST_TIMEOUT_MS = 20000;
 
-const request = (path, options = {}) =>
+const request = (path, { timeoutMs = REQUEST_TIMEOUT_MS, ...options } = {}) =>
   fetch(`${API_BASE}${path}`, {
     ...options,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   })
     .catch((err) => {
       const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
@@ -91,6 +91,13 @@ export const api = {
       headers: getAuthHeaders(),
     }),
 
+  changePassword: (currentPassword, newPassword) =>
+    request('/api/users/password/', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+
   getProfile: () =>
     request(`/api/users/profile/`, {
       headers: getAuthHeaders(),
@@ -126,11 +133,28 @@ export const api = {
       headers: getAuthHeaders(),
     }),
 
-  updateRoadmapStatus: (id, status) =>
+  /** 제목·학습 상태·시작일만 바꿀 수 있다 */
+  updateRoadmap: (id, data) =>
     request(`/api/roadmaps/roadmaps/${id}/`, {
       method: 'PATCH',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(data),
+    }),
+
+  // ── 주차 ───────────────────────────────────────────
+  updateWeek: (id, data) =>
+    request(`/api/roadmaps/weeks/${id}/`, {
+      method: 'PATCH',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(data),
+    }),
+
+  regenerateWeek: (id, instruction) =>
+    request(`/api/roadmaps/weeks/${id}/regenerate/`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ instruction }),
+      timeoutMs: 90000, // 한 주차를 AI가 다시 쓰는 동안 기다린다
     }),
 
   retryGeneration: (id) =>
@@ -140,6 +164,26 @@ export const api = {
     }),
 
   // ── 체크리스트 ─────────────────────────────────────
+  createChecklist: (weekId, content) =>
+    request('/api/roadmaps/checklists/', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ week: weekId, content }),
+    }),
+
+  updateChecklist: (id, content) =>
+    request(`/api/roadmaps/checklists/${id}/`, {
+      method: 'PATCH',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ content }),
+    }),
+
+  deleteChecklist: (id) =>
+    request(`/api/roadmaps/checklists/${id}/`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }),
+
   toggleChecklist: (id) =>
     request(`/api/roadmaps/checklists/${id}/toggle_complete/`, {
       method: 'POST',

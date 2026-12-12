@@ -518,3 +518,107 @@ class ClaudeResponseHandlingTests(APITestCase):
             mock_client.return_value.messages.stream.side_effect = error
             with self.assertRaises(GenerationError):
                 ai.request_roadmap_plan(self.PARAMS)
+
+
+WEEK_PLAN_PATH = "roadmaps.generation.request_week_plan"
+
+
+class ProductFeatureTests(RoadmapTestMixin, APITestCase):
+    """Phase 3: 직접 수정, 주차 재생성, 진도 기반 상태, 시작일."""
+
+    def setUp(self):
+        super().setUp()
+        self.auth(self.owner)
+
+    def _toggle(self, checklist):
+        return self.client.post(f"/api/roadmaps/checklists/{checklist.id}/toggle_complete/")
+
+    def test_completing_all_items_marks_roadmap_completed_and_back(self):
+        res = self._toggle(self.checklist)
+        self.assertEqual(res.data["roadmap_status"], "completed")
+        self.roadmap.refresh_from_db()
+        self.assertEqual(self.roadmap.status, "completed")
+
+        res = self._toggle(self.checklist)
+        self.assertEqual(res.data["roadmap_status"], "in_progress")
+
+    def test_paused_status_is_not_overridden(self):
+        Roadmap.objects.filter(id=self.roadmap.id).update(status="paused")
+        res = self._toggle(self.checklist)
+        self.assertEqual(res.data["roadmap_status"], "paused")
+
+    def test_adding_item_to_completed_roadmap_reopens_it(self):
+        self._toggle(self.checklist)
+        res = self.client.post(
+            "/api/roadmaps/checklists/", {"week": self.week.id, "content": "추가"}, format="json"
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.roadmap.refresh_from_db()
+        self.assertEqual(self.roadmap.status, "in_progress")
+
+    def test_start_date_is_editable(self):
+        res = self.client.patch(
+            f"/api/roadmaps/roadmaps/{self.roadmap.id}/",
+            {"start_date": "2026-12-14"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["start_date"], "2026-12-14")
+
+    @override_settings(ANTHROPIC_API_KEY="test-key-not-real", ROADMAP_GENERATION_INLINE=True)
+    def test_generate_sets_start_date_to_today(self):
+        from django.utils import timezone
+
+        with patch(PLAN_PATH, return_value=make_plan()):
+            res = self.client.post(
+                GENERATE_URL, {"goal": "t", "category": "개발", "duration_weeks": 1}, format="json"
+            )
+        self.assertEqual(res.data["start_date"], timezone.localdate().isoformat())
+
+    def test_regenerate_week_replaces_content(self):
+        self._toggle(self.checklist)
+        new_week = dict(make_plan()["weeks"][0], title="새 1주차", checklists=["n1", "n2", "n3"])
+        with patch(WEEK_PLAN_PATH, return_value=new_week) as mock_plan:
+            res = self.client.post(
+                f"/api/roadmaps/weeks/{self.week.id}/regenerate/",
+                {"instruction": "실습 위주로"},
+                format="json",
+            )
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["title"], "새 1주차")
+        self.assertEqual(res.data["week_number"], 1)
+        self.assertEqual([c["content"] for c in res.data["checklists"]], ["n1", "n2", "n3"])
+        args = mock_plan.call_args.args
+        self.assertEqual(args[1], 1)  # week_number
+        self.assertEqual(args[4], "실습 위주로")  # instruction
+        # 새 항목은 미완료이므로 로드맵은 다시 진행중
+        self.roadmap.refresh_from_db()
+        self.assertEqual(self.roadmap.status, "in_progress")
+
+    def test_regenerate_failure_keeps_existing_content(self):
+        from .ai import GenerationError
+
+        with patch(WEEK_PLAN_PATH, side_effect=GenerationError("AI 서비스 응답에 실패했습니다.")):
+            res = self.client.post(f"/api/roadmaps/weeks/{self.week.id}/regenerate/")
+        self.assertEqual(res.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.week.refresh_from_db()
+        self.assertEqual(self.week.title, "1주차")
+        self.assertTrue(Checklist.objects.filter(id=self.checklist.id).exists())
+
+    def test_regenerate_rejects_long_instruction(self):
+        with patch(WEEK_PLAN_PATH) as mock_plan:
+            res = self.client.post(
+                f"/api/roadmaps/weeks/{self.week.id}/regenerate/",
+                {"instruction": "가" * 201},
+                format="json",
+            )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        mock_plan.assert_not_called()
+
+    def test_other_user_cannot_regenerate_week(self):
+        self.auth(self.other)
+        with patch(WEEK_PLAN_PATH) as mock_plan:
+            res = self.client.post(f"/api/roadmaps/weeks/{self.week.id}/regenerate/")
+        self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
+        mock_plan.assert_not_called()

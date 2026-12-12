@@ -55,7 +55,7 @@ class WeekSerializer(serializers.ModelSerializer):
 
 
 # 사용자가 수정할 수 있는 로드맵 필드. 나머지(목표·기간 등)는 생성 입력이라 고정한다.
-ROADMAP_WRITABLE_FIELDS = ("title", "status")
+ROADMAP_WRITABLE_FIELDS = ("title", "status", "start_date")
 
 
 class RoadmapListSerializer(serializers.ModelSerializer):

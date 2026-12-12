@@ -165,3 +165,49 @@ class TokenExpiryTests(ThrottleResetMixin, APITestCase):
         self.assertNotEqual(old, new)
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {new}")
         self.assertEqual(self.client.get("/api/users/profile/").status_code, status.HTTP_200_OK)
+
+
+class ChangePasswordTests(ThrottleResetMixin, APITestCase):
+    URL = "/api/users/password/"
+
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_user(username="pw", password="Old!pass12345")
+        self.old_token = Token.objects.create(user=self.user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {self.old_token.key}")
+
+    def test_change_password_rotates_token(self):
+        res = self.client.post(
+            self.URL,
+            {"current_password": "Old!pass12345", "new_password": "New!pass67890"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertNotEqual(res.data["token"], self.old_token.key)
+        self.assertFalse(Token.objects.filter(key=self.old_token.key).exists())
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("New!pass67890"))
+
+    def test_wrong_current_password_is_rejected(self):
+        res = self.client.post(
+            self.URL,
+            {"current_password": "wrong", "new_password": "New!pass67890"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("Old!pass12345"))
+
+    def test_weak_new_password_is_rejected(self):
+        res = self.client.post(
+            self.URL,
+            {"current_password": "Old!pass12345", "new_password": "1234"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_profile_includes_progress_stats(self):
+        res = self.client.get("/api/users/profile/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        for key in ("completed_checklist_count", "total_checklist_count", "date_joined"):
+            self.assertIn(key, res.data)
