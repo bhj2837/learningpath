@@ -32,6 +32,15 @@ STALE_AFTER = timedelta(minutes=10)
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="roadmap-gen")
 
 
+def _planners():
+    """실제 Claude 호출 함수, 또는 로컬 데모·E2E용 가짜 함수를 고른다."""
+    if settings.ROADMAP_FAKE_AI:
+        from .fake_ai import fake_roadmap_plan, fake_week_plan
+
+        return fake_roadmap_plan, fake_week_plan
+    return request_roadmap_plan, request_week_plan
+
+
 def start_generation(roadmap_id: int) -> None:
     """생성 작업을 예약한다. 테스트에서는 요청 안에서 바로 실행한다."""
     if settings.ROADMAP_GENERATION_INLINE:
@@ -54,7 +63,7 @@ def run_generation(roadmap_id: int) -> None:
         return
 
     try:
-        plan = request_roadmap_plan(_prompt_params(roadmap))
+        plan = _planners()[0](_prompt_params(roadmap))
         _persist_plan(roadmap_id, plan)
     except GenerationError as exc:
         _mark_failed(roadmap_id, exc.user_message)
@@ -82,7 +91,7 @@ def regenerate_week(week, instruction: str = "") -> Week:
     """
     roadmap = week.roadmap
     outline = [f"{w.week_number}주차: {w.title}" for w in roadmap.weeks.all()]
-    plan = request_week_plan(
+    plan = _planners()[1](
         _prompt_params(roadmap), week.week_number, outline, week.title, instruction
     )
 

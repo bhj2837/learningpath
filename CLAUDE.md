@@ -30,7 +30,8 @@ learningpath/
 │       ├── dates.js     # 시작일 기준 주차 날짜·이번 주 계산
 │       ├── constants.js # 표현용 색상·아이콘·예시 문구 (선택지 목록은 /meta API)
 │       └── useAuth.js   # useRequireAuth / useIsLoggedIn
-├── .github/workflows/ci.yml
+├── .github/workflows/ci.yml  # + dependabot.yml
+├── scripts/ci_local.sh  # 로컬 CI
 ├── .editorconfig        # UTF-8 / LF 고정 (아래 주의사항 1번 재발 방지)
 ├── .env.example         # 환경변수 템플릿 (실제 .env는 커밋 금지)
 ├── railway.toml         # 백엔드 시작 명령의 유일한 출처 (Procfile 없음)
@@ -106,6 +107,7 @@ GET    /healthz/                                     헬스체크 (인증 불필
 | `ANTHROPIC_EFFORT` | | 기본값 `low` |
 | `TOKEN_TTL_DAYS` | | 로그인 토큰 유효 기간(일), 기본값 `14` |
 | `ROADMAP_DAILY_LIMIT` | | 사용자별 24시간 생성 한도, 기본값 `5` |
+| `ROADMAP_FAKE_AI` | | `True`면 가짜 AI(데모·E2E 전용, DEBUG에서만) |
 
 프론트엔드는 `NEXT_PUBLIC_API_URL`로 백엔드 주소를 지정한다.
 
@@ -126,10 +128,13 @@ npm run dev
 
 ## 테스트 · 린트
 ```bash
-cd backend && python manage.py test        # 71개
+bash scripts/ci_local.sh                   # CI와 같은 검사 전체 (PYTHON=..., SKIP_E2E=1 지원)
+cd backend && python manage.py test        # 73개
 cd backend && ruff check .                 # pip install ruff
-cd frontend && npm run lint
+cd frontend && npm run lint && npm test    # ESLint + Vitest
+cd frontend && npm run build && npm run e2e  # Playwright (백엔드를 ROADMAP_FAKE_AI로 자동 기동)
 ```
+데모·E2E는 `ROADMAP_FAKE_AI=True`(DEBUG에서만 허용)로 API 키 없이 돈다. 목표에 `FAIL`을 넣으면 실패를 흉내 낸다.
 CI(`.github/workflows/ci.yml`)가 위 검사에 더해 BOM/UTF-16 검출, 시크릿 패턴 검사,
 `makemigrations --check`, `check --deploy`를 함께 돌린다.
 
@@ -146,4 +151,4 @@ CI(`.github/workflows/ci.yml`)가 위 검사에 더해 BOM/UTF-16 검출, 시크
    실제 API 키가 평문으로 커밋·푸시된 적이 있다(해당 키는 폐기됨).
    설정값을 로그로 출력하는 `print()`도 금지한다.
 
-3. **커밋 전 `git status`로 추적 파일 수를 확인할 것.** 정상 상태의 추적 파일은 약 60개다.
+3. **커밋 전 `git status`로 추적 파일 수를 확인할 것.** 정상 상태의 추적 파일은 약 90개다.
