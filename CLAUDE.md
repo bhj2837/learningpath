@@ -24,9 +24,10 @@ learningpath/
 ├── frontend/
 │   ├── app/
 │   │   ├── components/  # Header 등 공용 컴포넌트
-│   │   └── ...          # /, /auth, /create, /dashboard, /roadmaps/[id]
+│   │   └── ...          # /, /auth, /create, /dashboard, /profile, /roadmaps/[id] (WeekCard.js)
 │   └── lib/
 │       ├── api.js       # API 클라이언트 (ApiError로 status 전달)
+│       ├── dates.js     # 시작일 기준 주차 날짜·이번 주 계산
 │       ├── constants.js # 표현용 색상·아이콘·예시 문구 (선택지 목록은 /meta API)
 │       └── useAuth.js   # useRequireAuth / useIsLoggedIn
 ├── .github/workflows/ci.yml
@@ -39,7 +40,7 @@ learningpath/
 ## 데이터 모델
 | 모델 | 주요 필드 |
 |---|---|
-| `Roadmap` | user(FK), title, goal, category, duration_weeks, daily_hours, current_level, status |
+| `Roadmap` | user(FK), title, goal, category, duration_weeks, daily_hours, current_level, status, start_date, generation_status, generation_error |
 | `Week` | roadmap(FK), week_number, title, description, estimated_hours, resources(JSON), project_suggestion |
 | `Checklist` | week(FK), content, is_completed, completed_at |
 
@@ -52,6 +53,8 @@ learningpath/
 프론트 상세 화면은 pending 동안 3초마다 폴링한다. 10분 넘은 pending은 조회 시 failed로 정리된다.
 별도 큐(Redis/Celery) 없이 프로세스 내 스레드를 쓰는 것은 포트폴리오 규모를 위한 의도된 선택이다.
 진도는 별도 모델 없이 `Checklist.is_completed` 집계로만 계산한다.
+체크리스트를 모두 끝내면 `Roadmap.sync_status_with_progress()`가 상태를 '완료'로, 하나라도 미완료가 되면
+'진행중'으로 되돌린다('일시중지'는 사용자가 고른 상태라 건드리지 않는다).
 
 ### 백엔드 ↔ 프론트 동기화
 카테고리·수준·상태 목록과 생성 입력 범위는 **백엔드가 단일 출처**다.
@@ -64,21 +67,23 @@ learningpath/
 POST   /api/users/register/                          회원가입 (인증 불필요)
 POST   /api/users/login/                             로그인 (인증 불필요)
 POST   /api/users/logout/
-GET    /api/users/profile/
+GET    /api/users/profile/                           프로필 + 진도 통계
+POST   /api/users/password/                          비밀번호 변경 (기존 토큰 폐기, 새 토큰 반환)
 
 GET    /api/roadmaps/roadmaps/                       내 로드맵 목록 (페이지당 20, 주차 없이 진도 집계만)
 GET    /api/roadmaps/roadmaps/meta/                  생성 화면 선택지·입력 범위
 POST   /api/roadmaps/roadmaps/generate/              AI 로드맵 생성 시작 → 202 + pending (throttle: 10/시간, 하루 5개)
 POST   /api/roadmaps/roadmaps/{id}/retry/            생성 실패한 로드맵 재시도 (같은 throttle)
 GET    /api/roadmaps/roadmaps/{id}/
-PATCH  /api/roadmaps/roadmaps/{id}/                  제목·학습 상태만 수정 가능
+PATCH  /api/roadmaps/roadmaps/{id}/                  제목·학습 상태·시작일만 수정 가능
 DELETE /api/roadmaps/roadmaps/{id}/
 
 PATCH  /api/roadmaps/weeks/{id}/                     주차 내용 수정 (생성·삭제 없음)
+POST   /api/roadmaps/weeks/{id}/regenerate/          이 주차만 AI로 다시 생성 (동기, instruction 선택, 생성 throttle 공유)
 POST   /api/roadmaps/checklists/                     체크리스트 항목 추가
 PATCH  /api/roadmaps/checklists/{id}/                항목 내용 수정 (완료 여부는 토글로만)
 DELETE /api/roadmaps/checklists/{id}/
-POST   /api/roadmaps/checklists/{id}/toggle_complete/
+POST   /api/roadmaps/checklists/{id}/toggle_complete/  응답에 roadmap_status 포함
 
 GET    /healthz/                                     헬스체크 (인증 불필요)
 ```
@@ -121,7 +126,7 @@ npm run dev
 
 ## 테스트 · 린트
 ```bash
-cd backend && python manage.py test        # 58개
+cd backend && python manage.py test        # 71개
 cd backend && ruff check .                 # pip install ruff
 cd frontend && npm run lint
 ```

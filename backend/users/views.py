@@ -14,6 +14,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 
+from roadmaps.models import Checklist
+
 from .authentication import is_token_expired
 
 MAX_USERNAME_LENGTH = 150
@@ -125,7 +127,39 @@ def logout_view(request):
 def profile(request):
     """현재 사용자 프로필"""
     user = request.user
+    checklists = Checklist.objects.filter(week__roadmap__user=user)
     return Response({
         **_user_payload(user),
+        'date_joined': user.date_joined,
         'roadmap_count': user.roadmaps.count(),
+        'completed_roadmap_count': user.roadmaps.filter(status='completed').count(),
+        'completed_checklist_count': checklists.filter(is_completed=True).count(),
+        'total_checklist_count': checklists.count(),
     })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@throttle_classes([AuthRateThrottle])
+def change_password(request):
+    """비밀번호 변경 — 기존 토큰을 폐기하고 새 토큰을 발급한다."""
+    current = request.data.get('current_password') or ''
+    new = request.data.get('new_password') or ''
+    user = request.user
+
+    if not user.check_password(current):
+        return Response(
+            {'error': '현재 비밀번호가 올바르지 않습니다.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    try:
+        validate_password(new, user=user)
+    except ValidationError as exc:
+        return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
+    user.set_password(new)
+    user.save(update_fields=['password'])
+    # 유출됐을 수 있는 기존 토큰을 무효화한다
+    Token.objects.filter(user=user).delete()
+    token = Token.objects.create(user=user)
+    return Response({'token': token.key, 'message': '비밀번호가 변경되었습니다.'})

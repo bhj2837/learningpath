@@ -18,7 +18,7 @@ from django.conf import settings
 from django.db import close_old_connections, transaction
 from django.utils import timezone
 
-from .ai import GenerationError, request_roadmap_plan
+from .ai import GenerationError, request_roadmap_plan, request_week_plan
 from .models import Checklist, Roadmap, Week
 
 logger = logging.getLogger(__name__)
@@ -53,21 +53,67 @@ def run_generation(roadmap_id: int) -> None:
     if roadmap is None:  # 생성 중에 삭제됨
         return
 
-    params = {
-        "goal": roadmap.goal,
-        "category": roadmap.category,
-        "duration_weeks": roadmap.duration_weeks,
-        "daily_hours": float(roadmap.daily_hours),
-        "current_level": roadmap.current_level,
-    }
     try:
-        plan = request_roadmap_plan(params)
+        plan = request_roadmap_plan(_prompt_params(roadmap))
         _persist_plan(roadmap_id, plan)
     except GenerationError as exc:
         _mark_failed(roadmap_id, exc.user_message)
     except Exception:
         logger.exception("로드맵 생성 중 예기치 못한 오류")
         _mark_failed(roadmap_id, "로드맵 생성에 실패했습니다. 다시 시도해주세요.")
+
+
+def _prompt_params(roadmap) -> dict:
+    return {
+        "goal": roadmap.goal,
+        "category": roadmap.category,
+        "duration_weeks": roadmap.duration_weeks,
+        "daily_hours": float(roadmap.daily_hours),
+        "current_level": roadmap.current_level,
+    }
+
+
+def regenerate_week(week, instruction: str = "") -> Week:
+    """
+    한 주차만 AI로 다시 만든다. 주차 하나는 출력이 작아 요청 안에서 동기로 처리한다.
+
+    제목·설명·자료·프로젝트·체크리스트를 모두 교체하며, 기존 체크리스트 완료 기록은 사라진다.
+    실패하면 GenerationError를 그대로 올려 보내고 기존 내용은 유지된다.
+    """
+    roadmap = week.roadmap
+    outline = [f"{w.week_number}주차: {w.title}" for w in roadmap.weeks.all()]
+    plan = request_week_plan(
+        _prompt_params(roadmap), week.week_number, outline, week.title, instruction
+    )
+
+    with transaction.atomic():
+        fields = _week_fields(plan)
+        for name, value in fields.items():
+            setattr(week, name, value)
+        week.save(update_fields=list(fields))
+        week.checklists.all().delete()
+        _create_checklists(week, plan.get("checklists", []))
+    return week
+
+
+def _week_fields(week_data: dict) -> dict:
+    try:
+        estimated_hours = max(0, int(week_data.get("estimated_hours", 10)))
+    except (TypeError, ValueError):
+        estimated_hours = 10
+    return {
+        "title": str(week_data.get("title", ""))[:200],
+        "description": str(week_data.get("description", "")),
+        "estimated_hours": estimated_hours,
+        "resources": normalize_resources(week_data.get("resources")),
+        "project_suggestion": str(week_data.get("project_suggestion", "")),
+    }
+
+
+def _create_checklists(week, contents) -> None:
+    Checklist.objects.bulk_create(
+        [Checklist(week=week, content=str(content)[:500]) for content in contents if content]
+    )
 
 
 def _mark_failed(roadmap_id: int, message: str) -> None:
@@ -145,28 +191,10 @@ def _persist_plan(roadmap_id: int, plan: dict) -> None:
             week_number = max(seen_week_numbers, default=0) + 1
         seen_week_numbers.add(week_number)
 
-        try:
-            estimated_hours = max(0, int(week_data.get("estimated_hours", 10)))
-        except (TypeError, ValueError):
-            estimated_hours = 10
-
         week = Week.objects.create(
-            roadmap=roadmap,
-            week_number=week_number,
-            title=str(week_data.get("title", ""))[:200],
-            description=str(week_data.get("description", "")),
-            estimated_hours=estimated_hours,
-            resources=normalize_resources(week_data.get("resources")),
-            project_suggestion=str(week_data.get("project_suggestion", "")),
+            roadmap=roadmap, week_number=week_number, **_week_fields(week_data)
         )
-
-        Checklist.objects.bulk_create(
-            [
-                Checklist(week=week, content=str(content)[:500])
-                for content in week_data.get("checklists", [])
-                if content
-            ]
-        )
+        _create_checklists(week, week_data.get("checklists", []))
 
     roadmap.title = str(plan.get("roadmap_title") or roadmap.goal)[:200]
     roadmap.generation_status = Roadmap.GENERATION_READY

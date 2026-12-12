@@ -4,6 +4,8 @@ from django.db import models
 
 
 class Roadmap(models.Model):
+    """사용자의 학습 로드맵. 주차(Week)와 체크리스트(Checklist)를 가진다."""
+
     # AI 생성은 백그라운드에서 진행된다. 프론트는 pending인 동안 상세 화면을 폴링한다.
     GENERATION_PENDING = "pending"
     GENERATION_READY = "ready"
@@ -52,6 +54,8 @@ class Roadmap(models.Model):
     status = models.CharField(
         max_length=20, choices=STATUS_CHOICES, default="in_progress"
     )
+    # 1주차가 시작되는 날. 주차별 날짜와 "이번 주" 표시에 쓴다.
+    start_date = models.DateField(null=True, blank=True)
     generation_status = models.CharField(
         max_length=10, choices=GENERATION_STATUS_CHOICES, default=GENERATION_READY
     )
@@ -65,6 +69,24 @@ class Roadmap(models.Model):
 
     def __str__(self) -> str:
         return f"{self.title} ({self.user.username})"
+
+    def sync_status_with_progress(self) -> None:
+        """
+        체크리스트를 모두 끝내면 '완료', 완료 상태에서 하나라도 해제하면 '진행중'으로 맞춘다.
+        '일시중지'는 사용자가 직접 고른 상태이므로 건드리지 않는다.
+        """
+        items = Checklist.objects.filter(week__roadmap=self)
+        total = items.count()
+        if total == 0:
+            return
+        all_done = not items.filter(is_completed=False).exists()
+        if all_done and self.status == "in_progress":
+            self.status = "completed"
+        elif not all_done and self.status == "completed":
+            self.status = "in_progress"
+        else:
+            return
+        self.save(update_fields=["status", "updated_at"])
 
 
 class Week(models.Model):

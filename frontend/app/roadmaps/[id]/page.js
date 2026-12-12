@@ -4,158 +4,10 @@ import { useRouter, useParams } from 'next/navigation'
 import { api } from '@/lib/api'
 import { BackHeader } from '@/app/components/Header'
 import { GeneratingScreen, GenerationFailedScreen } from '@/app/components/GenerationStatus'
-import {
-  DEFAULT_RESOURCE_ICON,
-  RESOURCE_ICONS,
-  STATUS_OPTIONS,
-  statusInfo,
-} from '@/lib/constants'
+import { STATUS_OPTIONS, statusInfo } from '@/lib/constants'
+import { currentWeekNumber, weekRangeLabel } from '@/lib/dates'
+import WeekCard from './WeekCard'
 import { useRequireAuth } from '@/lib/useAuth'
-
-function WeekCard({ week, onChecklistToggle }) {
-  const [open, setOpen] = useState(week.week_number === 1)
-  const total = week.checklists?.length || 0
-  const done = week.checklists?.filter((c) => c.is_completed).length || 0
-  const progress = total > 0 ? Math.round((done / total) * 100) : 0
-
-  return (
-    <div className="card overflow-hidden">
-      {/* Week Header */}
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-        className="w-full flex items-center gap-4 text-left"
-      >
-        <div aria-hidden="true" className={`w-10 h-10 rounded-xl flex items-center justify-center text-white font-bold flex-shrink-0 ${done === total && total > 0 ? 'bg-green-500' : 'bg-indigo-600'}`}>
-          {done === total && total > 0 ? '✓' : week.week_number}
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-1">
-            <h3 className="font-semibold text-gray-900 truncate">
-              {week.week_number}주차. {week.title}
-            </h3>
-            {total > 0 && (
-              <span className="badge bg-indigo-50 text-indigo-600 flex-shrink-0">{done}/{total}</span>
-            )}
-          </div>
-          {total > 0 && (
-            <div
-              role="progressbar"
-              aria-valuenow={progress}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={`${week.week_number}주차 진도`}
-              className="w-full bg-gray-100 rounded-full h-1.5"
-            >
-              <div
-                className={`h-1.5 rounded-full transition-all duration-500 ${done === total ? 'bg-green-500' : 'bg-indigo-500'}`}
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-          )}
-        </div>
-        <div className="flex items-center gap-3 flex-shrink-0">
-          <span className="text-xs text-gray-400">
-            <span aria-hidden="true">⏱</span> {week.estimated_hours}h
-          </span>
-          <span aria-hidden="true" className={`text-gray-400 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}>▼</span>
-        </div>
-      </button>
-
-      {/* Week Content */}
-      {open && (
-        <div className="mt-5 pt-5 border-t border-gray-100 space-y-5">
-          {/* Description */}
-          <p className="text-sm text-gray-600 leading-relaxed">{week.description}</p>
-
-          {/* Resources */}
-          {week.resources?.length > 0 && (
-            <div>
-              <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">학습 자료</h4>
-              <div className="space-y-2">
-                {week.resources.map((res, i) => {
-                  const icon = (
-                    <span aria-hidden="true" className="text-xl">
-                      {RESOURCE_ICONS[res.type] || DEFAULT_RESOURCE_ICON}
-                    </span>
-                  )
-                  // 백엔드가 http(s)가 아닌 url을 빈 문자열로 정규화하므로 링크가 없을 수 있다.
-                  if (!res.url) {
-                    return (
-                      <div key={i} className="flex items-center gap-3 bg-gray-50 rounded-xl px-4 py-3">
-                        {icon}
-                        <span className="text-sm text-gray-700 flex-1 min-w-0 truncate">{res.title}</span>
-                      </div>
-                    )
-                  }
-                  return (
-                    <a
-                      key={i}
-                      href={res.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-3 bg-gray-50 hover:bg-indigo-50 rounded-xl px-4 py-3 transition-colors group"
-                    >
-                      {icon}
-                      <span className="text-sm text-gray-700 group-hover:text-indigo-700 flex-1 min-w-0 truncate">
-                        {res.title}
-                      </span>
-                      <span aria-hidden="true" className="text-gray-300 group-hover:text-indigo-400 text-xs">→</span>
-                    </a>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Project */}
-          {week.project_suggestion && (
-            <div className="bg-purple-50 border border-purple-100 rounded-xl px-4 py-3">
-              <div className="flex items-center gap-2 mb-1">
-                <span aria-hidden="true" className="text-purple-600">💡</span>
-                <span className="text-xs font-semibold text-purple-700 uppercase tracking-wide">실습 프로젝트</span>
-              </div>
-              <p className="text-sm text-purple-800">{week.project_suggestion}</p>
-            </div>
-          )}
-
-          {/* Checklists */}
-          {week.checklists?.length > 0 && (
-            <div>
-              <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">체크리스트</h4>
-              <div className="space-y-2">
-                {week.checklists.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="checkbox"
-                    aria-checked={item.is_completed}
-                    onClick={() => onChecklistToggle(week.id, item.id)}
-                    className={`w-full flex items-center gap-3 rounded-xl px-4 py-3 transition-all text-left ${
-                      item.is_completed ? 'bg-green-50' : 'bg-gray-50 hover:bg-gray-100'
-                    }`}
-                  >
-                    <div aria-hidden="true" className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-all ${
-                      item.is_completed
-                        ? 'bg-green-500 border-green-500 text-white'
-                        : 'border-gray-300 hover:border-indigo-400'
-                    }`}>
-                      {item.is_completed && <span className="text-xs font-bold">✓</span>}
-                    </div>
-                    <span className={`text-sm transition-all ${item.is_completed ? 'text-gray-400 line-through' : 'text-gray-700'}`}>
-                      {item.content}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
 
 export default function RoadmapDetailPage() {
   const router = useRouter()
@@ -166,6 +18,8 @@ export default function RoadmapDetailPage() {
   const [statusLoading, setStatusLoading] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [error, setError] = useState('')
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
 
   useEffect(() => {
     if (!checked) return
@@ -215,12 +69,19 @@ export default function RoadmapDetailPage() {
     }
   }
 
+  const handleError = (err, fallback = '요청을 처리하지 못했습니다.') => {
+    if (handleAuthError(err)) return
+    setError(err.message || fallback)
+  }
+
   const handleChecklistToggle = async (weekId, checklistId) => {
     setError('')
     try {
       const updated = await api.toggleChecklist(checklistId)
       setRoadmap((prev) => ({
         ...prev,
+        // 모든 항목을 끝내면 서버가 상태를 '완료'로 바꾼다
+        status: updated.roadmap_status ?? prev.status,
         weeks: prev.weeks.map((w) =>
           w.id === weekId
             ? {
@@ -233,16 +94,52 @@ export default function RoadmapDetailPage() {
         ),
       }))
     } catch (err) {
-      if (handleAuthError(err)) return
-      setError(err.message || '체크리스트 업데이트에 실패했습니다.')
+      handleError(err, '체크리스트 업데이트에 실패했습니다.')
     }
+  }
+
+  /** 주차 카드에서 수정·재생성·항목 변경이 일어났을 때 */
+  const handleWeekChange = async (updatedWeek, { refreshRoadmap = false } = {}) => {
+    setError('')
+    setRoadmap((prev) => ({
+      ...prev,
+      weeks: prev.weeks.map((w) => (w.id === updatedWeek.id ? updatedWeek : w)),
+    }))
+    if (refreshRoadmap) {
+      // 항목 추가·삭제·재생성은 서버에서 로드맵 상태(완료/진행중)를 바꿀 수 있다
+      try {
+        const fresh = await api.getRoadmap(roadmap.id)
+        setRoadmap((prev) => ({ ...prev, status: fresh.status }))
+      } catch (err) {
+        handleError(err)
+      }
+    }
+  }
+
+  const updateRoadmapField = async (data, fallback) => {
+    setError('')
+    try {
+      const updated = await api.updateRoadmap(roadmap.id, data)
+      setRoadmap((prev) => ({ ...prev, ...data, status: updated.status }))
+      return true
+    } catch (err) {
+      handleError(err, fallback)
+      return false
+    }
+  }
+
+  const saveTitle = async (e) => {
+    e.preventDefault()
+    const title = titleDraft.trim()
+    if (!title) return
+    if (await updateRoadmapField({ title }, '제목을 바꾸지 못했습니다.')) setEditingTitle(false)
   }
 
   const handleStatusChange = async (newStatus) => {
     setStatusLoading(true)
     setError('')
     try {
-      const updated = await api.updateRoadmapStatus(roadmap.id, newStatus)
+      const updated = await api.updateRoadmap(roadmap.id, { status: newStatus })
       setRoadmap((prev) => ({ ...prev, status: updated.status }))
     } catch (err) {
       if (handleAuthError(err)) return
@@ -285,6 +182,7 @@ export default function RoadmapDetailPage() {
   const overallProgress = totalChecks > 0 ? Math.round((doneChecks / totalChecks) * 100) : 0
 
   const currentStatusInfo = statusInfo(roadmap.status)
+  const thisWeek = currentWeekNumber(roadmap.start_date)
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -308,8 +206,49 @@ export default function RoadmapDetailPage() {
                 <span className="badge bg-indigo-100 text-indigo-700">{roadmap.category}</span>
                 <span className="badge bg-purple-100 text-purple-700">{roadmap.current_level}</span>
               </div>
-              <h1 className="text-2xl font-bold text-gray-900 mb-2">{roadmap.title}</h1>
+              {editingTitle ? (
+                <form onSubmit={saveTitle} className="flex gap-2 mb-2">
+                  <input
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    maxLength={200}
+                    aria-label="로드맵 제목"
+                    className="input-field flex-1 text-lg font-bold"
+                    autoFocus
+                  />
+                  <button type="submit" className="btn-primary px-4">저장</button>
+                  <button type="button" onClick={() => setEditingTitle(false)} className="btn-secondary px-4">
+                    취소
+                  </button>
+                </form>
+              ) : (
+                <div className="flex items-start gap-2 mb-2 group/title">
+                  <h1 className="text-2xl font-bold text-gray-900">{roadmap.title}</h1>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTitleDraft(roadmap.title)
+                      setEditingTitle(true)
+                    }}
+                    aria-label="제목 수정"
+                    className="text-gray-300 hover:text-indigo-600 mt-1"
+                  >
+                    ✎
+                  </button>
+                </div>
+              )}
               <p className="text-gray-500 text-sm">{roadmap.goal}</p>
+              <label className="inline-flex items-center gap-2 mt-3 text-sm text-gray-500">
+                <span aria-hidden="true">📅</span> 시작일
+                <input
+                  type="date"
+                  value={roadmap.start_date || ''}
+                  onChange={(e) =>
+                    updateRoadmapField({ start_date: e.target.value || null }, '시작일을 바꾸지 못했습니다.')
+                  }
+                  className="border border-gray-200 rounded-lg px-2 py-1 text-gray-700"
+                />
+              </label>
             </div>
 
             {/* Status */}
@@ -371,7 +310,15 @@ export default function RoadmapDetailPage() {
           <h2 className="text-lg font-bold text-gray-900">주차별 커리큘럼</h2>
           {roadmap.weeks?.length > 0 ? (
             roadmap.weeks.map((week) => (
-              <WeekCard key={week.id} week={week} onChecklistToggle={handleChecklistToggle} />
+              <WeekCard
+                key={week.id}
+                week={week}
+                dateRange={weekRangeLabel(roadmap.start_date, week.week_number)}
+                isCurrent={thisWeek === week.week_number}
+                onWeekChange={handleWeekChange}
+                onToggle={handleChecklistToggle}
+                onError={handleError}
+              />
             ))
           ) : (
             <div className="card text-center py-10 text-gray-400">

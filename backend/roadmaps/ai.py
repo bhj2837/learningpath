@@ -80,12 +80,25 @@ def _max_tokens_for(duration_weeks: int) -> int:
     return min(64000, 8000 + 1500 * duration_weeks)
 
 
-def request_roadmap_plan(params: dict) -> dict:
-    """
-    Claude에게 로드맵 초안을 요청해 dict로 돌려준다.
+WEEK_PROMPT_TEMPLATE = """다음 학습자의 로드맵에서 {week_number}주차 하나만 다시 만들어 주세요.
 
-    실패하면 GenerationError(사용자용 메시지)를 던진다. 내부 오류 내용은 로그에만 남긴다.
-    """
+목표: {goal}
+카테고리: {category}
+기간: {duration_weeks}주
+하루 학습 시간: {daily_hours}시간
+현재 수준: {current_level}
+
+전체 주차 구성(앞뒤 흐름을 유지하세요):
+{outline}
+
+현재 {week_number}주차 내용: {current_title}
+{instruction_block}
+week_number는 {week_number}로 두고, 설명(200자 이내), 학습 자료 2~3개, 실습 프로젝트 1개,
+체크리스트 3개를 포함하세요."""
+
+
+def _call_structured(output_format, user_prompt: str, max_tokens: int):
+    """구조화 출력으로 Claude를 호출하고 파싱된 Pydantic 객체를 돌려준다."""
     if not settings.ANTHROPIC_API_KEY:
         logger.error("ANTHROPIC_API_KEY가 설정되지 않았습니다.")
         raise GenerationError("AI 서비스가 설정되지 않았습니다. 관리자에게 문의해주세요.")
@@ -94,10 +107,10 @@ def request_roadmap_plan(params: dict) -> dict:
     try:
         with client.messages.stream(
             model=settings.ANTHROPIC_MODEL,
-            max_tokens=_max_tokens_for(params["duration_weeks"]),
+            max_tokens=max_tokens,
             system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": USER_PROMPT_TEMPLATE.format(**params)}],
-            output_format=RoadmapPlan,
+            messages=[{"role": "user", "content": user_prompt}],
+            output_format=output_format,
             output_config={"effort": settings.ANTHROPIC_EFFORT},
         ) as stream:
             message = stream.get_final_message()
@@ -114,7 +127,8 @@ def request_roadmap_plan(params: dict) -> dict:
     usage = getattr(message, "usage", None)
     if usage is not None:
         logger.info(
-            "roadmap generated model=%s stop=%s input_tokens=%s output_tokens=%s",
+            "claude call schema=%s model=%s stop=%s input_tokens=%s output_tokens=%s",
+            output_format.__name__,
             settings.ANTHROPIC_MODEL,
             message.stop_reason,
             usage.input_tokens,
@@ -130,9 +144,39 @@ def request_roadmap_plan(params: dict) -> dict:
             "로드맵이 너무 길어 생성이 중단됐습니다. 기간을 줄여 다시 시도해주세요."
         )
 
-    plan = getattr(message, "parsed_output", None)
-    if plan is None:
+    parsed = getattr(message, "parsed_output", None)
+    if parsed is None:
         logger.error("구조화 응답이 비어 있음 stop=%s", message.stop_reason)
         raise GenerationError("AI 응답을 해석하지 못했습니다. 다시 시도해주세요.")
+    return parsed
 
-    return plan.model_dump() if isinstance(plan, BaseModel) else plan
+
+def _as_dict(parsed) -> dict:
+    return parsed.model_dump() if isinstance(parsed, BaseModel) else parsed
+
+
+def request_roadmap_plan(params: dict) -> dict:
+    """
+    Claude에게 로드맵 초안을 요청해 dict로 돌려준다.
+
+    실패하면 GenerationError(사용자용 메시지)를 던진다. 내부 오류 내용은 로그에만 남긴다.
+    """
+    prompt = USER_PROMPT_TEMPLATE.format(**params)
+    return _as_dict(
+        _call_structured(RoadmapPlan, prompt, _max_tokens_for(params["duration_weeks"]))
+    )
+
+
+def request_week_plan(
+    params: dict, week_number: int, outline: list[str], current_title: str, instruction: str
+) -> dict:
+    """로드맵의 한 주차만 다시 만든다. 앞뒤 주차 제목을 함께 줘서 흐름을 유지한다."""
+    instruction_block = f"학습자의 요청: {instruction}\n" if instruction else ""
+    prompt = WEEK_PROMPT_TEMPLATE.format(
+        **params,
+        week_number=week_number,
+        outline="\n".join(outline),
+        current_title=current_title,
+        instruction_block=instruction_block,
+    )
+    return _as_dict(_call_structured(WeekPlan, prompt, 8000))

@@ -21,9 +21,9 @@ export function AppHeader({ username, onLogout, width = 'max-w-6xl' }) {
           <span className="font-bold text-gray-900">LearningPath</span>
         </Link>
         <div className="flex items-center gap-4">
-          <span className="text-sm text-gray-500 hidden sm:block">
+          <Link href="/profile" className="text-sm text-gray-500 hover:text-indigo-600 hidden sm:block">
             안녕하세요, <strong>{username}</strong>님
-          </span>
+          </Link>
           <button
             type="button"
             onClick={onLogout}

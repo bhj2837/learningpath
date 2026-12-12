@@ -8,7 +8,13 @@ from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from .generation import RESOURCE_TYPES, expire_stale_generations, start_generation
+from .ai import GenerationError
+from .generation import (
+    RESOURCE_TYPES,
+    expire_stale_generations,
+    regenerate_week,
+    start_generation,
+)
 from .models import Checklist, Roadmap, Week
 from .serializers import (
     ChecklistSerializer,
@@ -23,6 +29,7 @@ logger = logging.getLogger(__name__)
 MIN_WEEKS, MAX_WEEKS = Roadmap.MIN_WEEKS, Roadmap.MAX_WEEKS
 MIN_DAILY_HOURS, MAX_DAILY_HOURS, DAILY_HOURS_STEP = 0.5, 8, 0.5
 MAX_GOAL_LENGTH = 500
+MAX_INSTRUCTION_LENGTH = 200
 
 VALID_CATEGORIES = {value for value, _ in Roadmap.CATEGORY_CHOICES}
 VALID_LEVELS = {value for value, _ in Roadmap.LEVEL_CHOICES}
@@ -127,6 +134,7 @@ class RoadmapViewSet(
             user=request.user,
             title=params["goal"][:200],
             generation_status=Roadmap.GENERATION_PENDING,
+            start_date=timezone.localdate(),
             **params,
         )
         start_generation(roadmap.id)
@@ -210,6 +218,35 @@ class WeekViewSet(
 ):
     """주차는 AI가 만든다. 사용자는 제목·설명 등 내용만 고칠 수 있다 (생성·삭제 없음)."""
 
+    def get_throttles(self):
+        if self.action == "regenerate":
+            self.throttle_scope = "roadmap_generate"
+        return super().get_throttles()
+
+    @action(detail=True, methods=["post"])
+    def regenerate(self, request, pk=None):
+        """이 주차만 AI로 다시 만든다. instruction으로 원하는 방향을 덧붙일 수 있다."""
+        week = self.get_object()
+        if week.roadmap.generation_status != Roadmap.GENERATION_READY:
+            return Response(
+                {"error": "로드맵 생성이 끝난 뒤에 다시 만들 수 있습니다."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        instruction = str(request.data.get("instruction") or "").strip()
+        if len(instruction) > MAX_INSTRUCTION_LENGTH:
+            return Response(
+                {"error": f"요청 사항은 {MAX_INSTRUCTION_LENGTH}자 이내로 입력해주세요."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            week = regenerate_week(week, instruction)
+        except GenerationError as exc:
+            return Response({"error": exc.user_message}, status=status.HTTP_502_BAD_GATEWAY)
+
+        week.roadmap.sync_status_with_progress()
+        week = self.get_queryset().prefetch_related("checklists").get(pk=week.pk)
+        return Response(self.get_serializer(week).data)
+
     queryset = Week.objects.all()
     serializer_class = WeekSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -230,5 +267,17 @@ class ChecklistViewSet(OwnedByUserMixin, viewsets.ModelViewSet):
         checklist.is_completed = not checklist.is_completed
         checklist.completed_at = timezone.now() if checklist.is_completed else None
         checklist.save(update_fields=["is_completed", "completed_at"])
-        serializer = self.get_serializer(checklist)
-        return Response(serializer.data)
+
+        roadmap = checklist.week.roadmap
+        roadmap.sync_status_with_progress()
+        # 프론트가 로드맵 상태 배지를 바로 갱신할 수 있도록 함께 돌려준다
+        return Response({**self.get_serializer(checklist).data, "roadmap_status": roadmap.status})
+
+    def perform_create(self, serializer):
+        checklist = serializer.save()
+        checklist.week.roadmap.sync_status_with_progress()
+
+    def perform_destroy(self, instance):
+        roadmap = instance.week.roadmap
+        instance.delete()
+        roadmap.sync_status_with_progress()
