@@ -3,7 +3,7 @@
  *
  * ⚠️ CATEGORIES / LEVELS / RESOURCE_TYPES는 백엔드와 반드시 일치해야 한다.
  *    - CATEGORIES, LEVELS  → backend/roadmaps/models.py (Roadmap.CATEGORY_CHOICES, LEVEL_CHOICES)
- *    - RESOURCE_ICONS 키   → backend/roadmaps/views.py (RESOURCE_TYPES)
+ *    - RESOURCE_ICONS 키   → backend/roadmaps/generation.py (RESOURCE_TYPES), ai.py (ResourceType)
  *    한쪽만 바꾸면 생성 요청이 400으로 거절되거나 아이콘이 빠진다.
  */
 

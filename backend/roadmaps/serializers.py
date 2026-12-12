@@ -58,7 +58,14 @@ class RoadmapSerializer(serializers.ModelSerializer):
     class Meta:
         model = Roadmap
         fields = "__all__"
-        read_only_fields = ("id", "created_at", "updated_at", "user")
+        read_only_fields = (
+            "id",
+            "created_at",
+            "updated_at",
+            "user",
+            "generation_status",
+            "generation_error",
+        )
 
     def get_total_checklists(self, obj) -> int:
         return sum(len(week.checklists.all()) for week in obj.weeks.all())

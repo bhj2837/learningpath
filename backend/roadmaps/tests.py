@@ -161,144 +161,111 @@ class OwnershipIsolationTests(RoadmapTestMixin, APITestCase):
         )
 
 
+GENERATE_URL = "/api/roadmaps/roadmaps/generate/"
+PLAN_PATH = "roadmaps.generation.request_roadmap_plan"
+
+
+def make_plan(weeks=None, title="테스트 로드맵"):
+    if weeks is None:
+        weeks = [
+            {
+                "week_number": 1,
+                "title": "A",
+                "description": "d",
+                "estimated_hours": 5,
+                "resources": [{"title": "문서", "url": "https://example.com", "type": "docs"}],
+                "project_suggestion": "p",
+                "checklists": ["c1", "c2"],
+            }
+        ]
+    return {"roadmap_title": title, "weeks": weeks}
+
+
 class GenerateInputValidationTests(RoadmapTestMixin, APITestCase):
     """AI를 호출하기 전에 입력이 검증되어야 한다 (비용 남용 방지)."""
 
-    URL = "/api/roadmaps/roadmaps/generate/"
+    URL = GENERATE_URL
 
     def setUp(self):
         super().setUp()
         self.auth(self.owner)
 
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_missing_goal_does_not_call_api(self, mock_client):
-        res = self.client.post(self.URL, {"category": "개발"}, format="json")
+    def _assert_rejected(self, payload):
+        with patch(PLAN_PATH) as mock_plan:
+            res = self.client.post(self.URL, payload, format="json")
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
-        mock_client.assert_not_called()
+        mock_plan.assert_not_called()
 
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_excessive_duration_is_rejected(self, mock_client):
-        res = self.client.post(
-            self.URL,
-            {"goal": "React", "category": "개발", "duration_weeks": 9999},
-            format="json",
-        )
-        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
-        mock_client.assert_not_called()
+    def test_missing_goal_does_not_call_api(self):
+        self._assert_rejected({"category": "개발"})
 
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_overlong_goal_is_rejected(self, mock_client):
-        res = self.client.post(
-            self.URL,
-            {"goal": "가" * 501, "category": "개발"},
-            format="json",
-        )
-        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
-        mock_client.assert_not_called()
+    def test_excessive_duration_is_rejected(self):
+        self._assert_rejected({"goal": "React", "category": "개발", "duration_weeks": 9999})
 
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_non_numeric_duration_is_rejected(self, mock_client):
-        res = self.client.post(
-            self.URL,
-            {"goal": "React", "category": "개발", "duration_weeks": "네주"},
-            format="json",
-        )
-        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
-        mock_client.assert_not_called()
+    def test_overlong_goal_is_rejected(self):
+        self._assert_rejected({"goal": "가" * 501, "category": "개발"})
 
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_unknown_category_is_rejected(self, mock_client):
+    def test_non_numeric_duration_is_rejected(self):
+        self._assert_rejected({"goal": "React", "category": "개발", "duration_weeks": "네주"})
+
+    def test_unknown_category_is_rejected(self):
         """프론트 선택지에 없는 값이 저장돼 카드 색상 매칭이 깨지는 것을 막는다."""
-        res = self.client.post(
-            self.URL,
-            {"goal": "React", "category": "machine learning"},
-            format="json",
-        )
-        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
-        mock_client.assert_not_called()
+        self._assert_rejected({"goal": "React", "category": "machine learning"})
 
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_unknown_level_is_rejected(self, mock_client):
-        res = self.client.post(
-            self.URL,
-            {"goal": "React", "category": "개발", "current_level": "expert"},
-            format="json",
-        )
-        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
-        mock_client.assert_not_called()
+    def test_unknown_level_is_rejected(self):
+        self._assert_rejected({"goal": "React", "category": "개발", "current_level": "expert"})
 
 
-@override_settings(ANTHROPIC_API_KEY="test-key-not-real")
-class GeneratePersistenceTests(RoadmapTestMixin, APITestCase):
-    URL = "/api/roadmaps/roadmaps/generate/"
+@override_settings(ANTHROPIC_API_KEY="test-key-not-real", ROADMAP_GENERATION_INLINE=True)
+class GenerateFlowTests(RoadmapTestMixin, APITestCase):
+    """생성은 202 + pending으로 시작하고, 작업이 끝나면 ready/failed로 바뀐다."""
 
     def setUp(self):
         super().setUp()
         self.auth(self.owner)
 
-    @staticmethod
-    def _fake_message(text):
-        class Block:
-            def __init__(self, t):
-                self.text = t
+    def _generate(self, **overrides):
+        payload = {"goal": "테스트", "category": "개발", "duration_weeks": 2, "daily_hours": 2}
+        payload.update(overrides)
+        return self.client.post(GENERATE_URL, payload, format="json")
 
-        class Message:
-            def __init__(self, t):
-                self.content = [Block(t)]
+    def test_success_marks_ready_and_saves_weeks(self):
+        with patch(PLAN_PATH, return_value=make_plan()):
+            res = self._generate()
 
-        return Message(text)
-
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_duplicate_week_numbers_do_not_break_unique_constraint(self, mock_anthropic):
-        """모델이 주차 번호를 중복 반환해도 저장이 실패하지 않아야 한다."""
-        payload = """```json
-        {"roadmap_title": "테스트 로드맵",
-         "weeks": [
-           {"week_number": 1, "title": "A", "description": "d", "estimated_hours": 5,
-            "resources": [], "project_suggestion": "p", "checklists": ["c1", "c2"]},
-           {"week_number": 1, "title": "B", "description": "d", "estimated_hours": 5,
-            "resources": [], "project_suggestion": "p", "checklists": ["c3"]}
-         ]}
-        ```"""
-        mock_anthropic.return_value.messages.create.return_value = self._fake_message(payload)
-
-        res = self.client.post(
-            self.URL,
-            {"goal": "테스트", "category": "개발", "duration_weeks": 2, "daily_hours": 2},
-            format="json",
-        )
-
-        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
         created = Roadmap.objects.get(id=res.data["id"])
         self.assertEqual(created.user, self.owner)
-        self.assertEqual(created.weeks.count(), 2)
-        self.assertEqual(sorted(w.week_number for w in created.weeks.all()), [1, 2])
-        self.assertEqual(Checklist.objects.filter(week__roadmap=created).count(), 3)
+        self.assertEqual(created.generation_status, Roadmap.GENERATION_READY)
+        self.assertEqual(created.title, "테스트 로드맵")
+        self.assertEqual(created.weeks.count(), 1)
+        self.assertEqual(Checklist.objects.filter(week__roadmap=created).count(), 2)
 
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_malformed_resources_are_normalized(self, mock_anthropic):
+    def test_duplicate_week_numbers_do_not_break_unique_constraint(self):
+        """모델이 주차 번호를 중복 반환해도 저장이 실패하지 않아야 한다."""
+        week = make_plan()["weeks"][0]
+        plan = make_plan(weeks=[dict(week, week_number=2), dict(week, week_number=2)])
+        with patch(PLAN_PATH, return_value=plan):
+            res = self._generate()
+
+        created = Roadmap.objects.get(id=res.data["id"])
+        self.assertEqual(created.generation_status, Roadmap.GENERATION_READY)
+        self.assertEqual(sorted(w.week_number for w in created.weeks.all()), [2, 3])
+
+    def test_malformed_resources_are_normalized(self):
         """자료 형식이 어긋나도 상세 페이지가 렌더링할 수 있어야 한다."""
-        payload = """```json
-        {"roadmap_title": "테스트", "weeks": [
-          {"week_number": 1, "title": "A", "description": "d", "estimated_hours": 5,
-           "resources": [
-             "문자열 자료",
-             {"name": "키가 다른 자료", "url": "javascript:alert(1)", "type": "무엇"},
-             {"title": "정상 자료", "url": "https://example.com", "type": "video"},
-             12345
-           ],
-           "project_suggestion": "p", "checklists": ["c1"]}
-        ]}
-        ```"""
-        mock_anthropic.return_value.messages.create.return_value = self._fake_message(payload)
-
-        res = self.client.post(
-            self.URL,
-            {"goal": "테스트", "category": "개발", "duration_weeks": 1},
-            format="json",
+        week = dict(
+            make_plan()["weeks"][0],
+            resources=[
+                "문자열 자료",
+                {"name": "키가 다른 자료", "url": "javascript:alert(1)", "type": "무엇"},
+                {"title": "정상 자료", "url": "https://example.com", "type": "video"},
+                12345,
+            ],
         )
+        with patch(PLAN_PATH, return_value=make_plan(weeks=[week])):
+            res = self._generate()
 
-        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         resources = Week.objects.get(roadmap_id=res.data["id"]).resources
         self.assertEqual(len(resources), 3)  # 숫자 항목은 버려진다
         for item in resources:
@@ -306,44 +273,155 @@ class GeneratePersistenceTests(RoadmapTestMixin, APITestCase):
             self.assertIn(item["type"], {"video", "article", "course", "book", "docs"})
             self.assertTrue(item["url"] == "" or item["url"].startswith("https://"))
 
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_malformed_json_returns_502_and_saves_nothing(self, mock_anthropic):
-        mock_anthropic.return_value.messages.create.return_value = self._fake_message(
-            "죄송합니다, 생성할 수 없습니다."
+    def test_generation_error_marks_failed_with_message(self):
+        from .ai import GenerationError
+
+        with patch(PLAN_PATH, side_effect=GenerationError("AI 응답을 해석하지 못했습니다.")):
+            res = self._generate()
+
+        self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+        created = Roadmap.objects.get(id=res.data["id"])
+        self.assertEqual(created.generation_status, Roadmap.GENERATION_FAILED)
+        self.assertIn("해석하지 못했습니다", created.generation_error)
+        self.assertEqual(created.weeks.count(), 0)
+
+    def test_unexpected_error_does_not_leak_internals(self):
+        with patch(PLAN_PATH, side_effect=RuntimeError("api_key=sk-ant-super-secret")):
+            res = self._generate()
+
+        detail = self.client.get(f"/api/roadmaps/roadmaps/{res.data['id']}/")
+        self.assertEqual(detail.data["generation_status"], Roadmap.GENERATION_FAILED)
+        self.assertNotIn("sk-ant", str(detail.data))
+
+    def test_retry_regenerates_failed_roadmap(self):
+        from .ai import GenerationError
+
+        with patch(PLAN_PATH, side_effect=GenerationError("실패")):
+            roadmap_id = self._generate().data["id"]
+        with patch(PLAN_PATH, return_value=make_plan()):
+            res = self.client.post(f"/api/roadmaps/roadmaps/{roadmap_id}/retry/")
+
+        self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+        roadmap = Roadmap.objects.get(id=roadmap_id)
+        self.assertEqual(roadmap.generation_status, Roadmap.GENERATION_READY)
+        self.assertEqual(roadmap.generation_error, "")
+        self.assertEqual(roadmap.weeks.count(), 1)
+
+    def test_retry_rejected_unless_failed(self):
+        with patch(PLAN_PATH) as mock_plan:
+            res = self.client.post(f"/api/roadmaps/roadmaps/{self.roadmap.id}/retry/")
+        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
+        mock_plan.assert_not_called()
+
+    def test_other_user_cannot_retry(self):
+        self.roadmap.generation_status = Roadmap.GENERATION_FAILED
+        self.roadmap.save()
+        self.auth(self.other)
+        with patch(PLAN_PATH) as mock_plan:
+            res = self.client.post(f"/api/roadmaps/roadmaps/{self.roadmap.id}/retry/")
+        self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
+        mock_plan.assert_not_called()
+
+    @override_settings(ROADMAP_DAILY_LIMIT=2)
+    def test_daily_limit_is_enforced(self):
+        # setUp에서 만든 로드맵 1개 + 생성 1개 = 2개 → 다음 요청은 거절
+        with patch(PLAN_PATH, return_value=make_plan()) as mock_plan:
+            self.assertEqual(self._generate().status_code, status.HTTP_202_ACCEPTED)
+            res = self._generate()
+        self.assertEqual(res.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(mock_plan.call_count, 1)
+
+    def test_stale_pending_is_expired_on_read(self):
+        """서버 재시작으로 유실된 작업이 영원히 '생성 중'에 머물지 않아야 한다."""
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        Roadmap.objects.filter(id=self.roadmap.id).update(
+            generation_status=Roadmap.GENERATION_PENDING,
+            updated_at=timezone.now() - timedelta(hours=1),
         )
-        before = Roadmap.objects.count()
-
-        res = self.client.post(
-            self.URL,
-            {"goal": "테스트", "category": "개발", "duration_weeks": 2},
-            format="json",
-        )
-
-        self.assertEqual(res.status_code, status.HTTP_502_BAD_GATEWAY)
-        self.assertEqual(Roadmap.objects.count(), before)
-
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_error_response_does_not_leak_internals(self, mock_anthropic):
-        mock_anthropic.return_value.messages.create.side_effect = RuntimeError(
-            "api_key=sk-ant-super-secret"
-        )
-
-        res = self.client.post(
-            self.URL,
-            {"goal": "테스트", "category": "개발", "duration_weeks": 2},
-            format="json",
-        )
-
-        self.assertEqual(res.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
-        self.assertNotIn("sk-ant", str(res.data))
+        res = self.client.get(f"/api/roadmaps/roadmaps/{self.roadmap.id}/")
+        self.assertEqual(res.data["generation_status"], Roadmap.GENERATION_FAILED)
 
     @override_settings(ANTHROPIC_API_KEY=None)
-    @patch("roadmaps.views.anthropic.Anthropic")
-    def test_missing_api_key_returns_503(self, mock_anthropic):
-        res = self.client.post(
-            self.URL,
-            {"goal": "테스트", "category": "개발", "duration_weeks": 2},
+    def test_missing_api_key_returns_503(self):
+        with patch(PLAN_PATH) as mock_plan:
+            res = self._generate()
+        self.assertEqual(res.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        mock_plan.assert_not_called()
+
+    def test_generation_status_is_read_only(self):
+        res = self.client.patch(
+            f"/api/roadmaps/roadmaps/{self.roadmap.id}/",
+            {"generation_status": "failed"},
             format="json",
         )
-        self.assertEqual(res.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
-        mock_anthropic.assert_not_called()
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.roadmap.refresh_from_db()
+        self.assertEqual(self.roadmap.generation_status, Roadmap.GENERATION_READY)
+
+
+@override_settings(ANTHROPIC_API_KEY="test-key-not-real")
+class ClaudeResponseHandlingTests(APITestCase):
+    """Claude 응답의 stop_reason별 처리를 고정한다 (실제 API는 호출하지 않는다)."""
+
+    PARAMS = {
+        "goal": "React",
+        "category": "개발",
+        "duration_weeks": 2,
+        "daily_hours": 2.0,
+        "current_level": "초급",
+    }
+
+    def _call_with(self, stop_reason, parsed_output=None):
+        from types import SimpleNamespace
+
+        from . import ai
+
+        message = SimpleNamespace(
+            stop_reason=stop_reason,
+            parsed_output=parsed_output,
+            usage=SimpleNamespace(input_tokens=10, output_tokens=20),
+        )
+        with patch("roadmaps.ai.anthropic.Anthropic") as mock_client:
+            stream = mock_client.return_value.messages.stream.return_value.__enter__.return_value
+            stream.get_final_message.return_value = message
+            result = ai.request_roadmap_plan(self.PARAMS)
+        return result, mock_client
+
+    def test_parsed_output_is_returned_as_dict(self):
+        from .ai import RoadmapPlan
+
+        plan = RoadmapPlan.model_validate(make_plan())
+        result, mock_client = self._call_with("end_turn", plan)
+        self.assertEqual(result["roadmap_title"], "테스트 로드맵")
+        kwargs = mock_client.return_value.messages.stream.call_args.kwargs
+        self.assertIs(kwargs["output_format"], RoadmapPlan)
+
+    def test_truncated_response_raises_user_facing_error(self):
+        from .ai import GenerationError
+
+        with self.assertRaises(GenerationError) as ctx:
+            self._call_with("max_tokens")
+        self.assertIn("기간을 줄여", ctx.exception.user_message)
+
+    def test_refusal_raises_user_facing_error(self):
+        from .ai import GenerationError
+
+        with self.assertRaises(GenerationError):
+            self._call_with("refusal")
+
+    def test_api_error_is_wrapped(self):
+        import anthropic
+        import httpx2
+
+        from . import ai
+        from .ai import GenerationError
+
+        request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        error = anthropic.APIConnectionError(request=request)
+        with patch("roadmaps.ai.anthropic.Anthropic") as mock_client:
+            mock_client.return_value.messages.stream.side_effect = error
+            with self.assertRaises(GenerationError):
+                ai.request_roadmap_plan(self.PARAMS)

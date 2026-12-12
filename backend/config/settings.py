@@ -44,7 +44,14 @@ if not SECRET_KEY:
 ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", "localhost,127.0.0.1")
 
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+# low | medium | high — 로드맵 초안은 깊은 추론보다 형식 준수가 중요해 low로 비용을 아낀다
+ANTHROPIC_EFFORT = os.getenv("ANTHROPIC_EFFORT", "low")
+
+# 사용자 1명이 하루에 생성할 수 있는 로드맵 수 (AI 비용 상한)
+ROADMAP_DAILY_LIMIT = int(os.getenv("ROADMAP_DAILY_LIMIT", "5"))
+# True면 백그라운드 스레드 대신 요청 안에서 바로 생성한다 (테스트용)
+ROADMAP_GENERATION_INLINE = _env_bool("ROADMAP_GENERATION_INLINE", False)
 
 
 # Application definition

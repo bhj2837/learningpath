@@ -7,6 +7,12 @@ import { AppHeader } from '@/app/components/Header'
 import { CATEGORY_COLORS, DEFAULT_CATEGORY_COLOR, statusInfo } from '@/lib/constants'
 import { useRequireAuth } from '@/lib/useAuth'
 
+/** 생성이 끝나지 않은 로드맵은 학습 상태 대신 생성 상태를 보여준다 */
+const GENERATION_BADGES = {
+  pending: { label: '생성 중', color: 'bg-indigo-100 text-indigo-700' },
+  failed: { label: '생성 실패', color: 'bg-red-100 text-red-700' },
+}
+
 function RoadmapCard({ roadmap, onDelete, onError }) {
   const router = useRouter()
   const [deleting, setDeleting] = useState(false)
@@ -33,7 +39,7 @@ function RoadmapCard({ roadmap, onDelete, onError }) {
   }
 
   const categoryColor = CATEGORY_COLORS[roadmap.category] || DEFAULT_CATEGORY_COLOR
-  const status = statusInfo(roadmap.status)
+  const status = GENERATION_BADGES[roadmap.generation_status] || statusInfo(roadmap.status)
 
   return (
     <div
@@ -64,7 +70,7 @@ function RoadmapCard({ roadmap, onDelete, onError }) {
           <span aria-hidden="true">📅</span> {roadmap.duration_weeks}주
         </span>
         <span>
-          <span aria-hidden="true">⏱</span> 하루 {roadmap.daily_hours}시간
+          <span aria-hidden="true">⏱</span> 하루 {Number(roadmap.daily_hours)}시간
         </span>
         <span>
           <span aria-hidden="true">📊</span> {roadmap.current_level}

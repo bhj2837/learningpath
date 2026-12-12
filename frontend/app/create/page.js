@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { api } from '@/lib/api'
 import { BackHeader } from '@/app/components/Header'
@@ -12,15 +12,6 @@ import {
 } from '@/lib/constants'
 import { useRequireAuth } from '@/lib/useAuth'
 
-const LOADING_MESSAGES = [
-  '🤖 AI가 목표를 분석하고 있어요...',
-  '📚 최적의 학습 순서를 설계 중이에요...',
-  '🎯 주차별 커리큘럼을 구성하고 있어요...',
-  '🔗 학습 자료를 선별하고 있어요...',
-  '✅ 체크리스트를 작성하고 있어요...',
-  '🎉 거의 완성됐어요! 조금만 기다려주세요...',
-]
-
 export default function CreatePage() {
   const router = useRouter()
   const { checked, handleAuthError } = useRequireAuth()
@@ -32,18 +23,7 @@ export default function CreatePage() {
     current_level: LEVELS[1],
   })
   const [loading, setLoading] = useState(false)
-  const [loadingStep, setLoadingStep] = useState(0)
   const [error, setError] = useState('')
-
-  // 로딩 중 메시지 순환 (handleSubmit에서 0으로 초기화)
-  useEffect(() => {
-    if (!loading) return
-    const interval = setInterval(() => {
-      setLoadingStep((i) => (i + 1) % LOADING_MESSAGES.length)
-    }, 5000)
-    return () => clearInterval(interval)
-  }, [loading])
-  const loadingMsg = LOADING_MESSAGES[loadingStep]
 
   const NUMERIC_FIELDS = ['duration_weeks', 'daily_hours']
 
@@ -60,10 +40,10 @@ export default function CreatePage() {
     e.preventDefault()
     const goal = form.goal.trim()
     if (!goal) { setError('학습 목표를 입력해주세요.'); return }
-    setLoadingStep(0)
     setLoading(true)
     setError('')
     try {
+      // 생성은 서버에서 백그라운드로 진행된다. 상세 화면이 완료될 때까지 폴링한다.
       const roadmap = await api.generateRoadmap({ ...form, goal })
       router.push(`/roadmaps/${roadmap.id}`)
     } catch (err) {
@@ -74,31 +54,6 @@ export default function CreatePage() {
   }
 
   if (!checked) return null
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-indigo-50 to-purple-50 flex items-center justify-center px-6">
-        <div role="status" aria-live="polite" className="text-center max-w-sm">
-          <div aria-hidden="true" className="relative w-24 h-24 mx-auto mb-8">
-            <div className="absolute inset-0 rounded-full border-4 border-indigo-200" />
-            <div className="absolute inset-0 rounded-full border-4 border-indigo-600 border-t-transparent animate-spin" />
-            <div className="absolute inset-0 flex items-center justify-center text-3xl">🤖</div>
-          </div>
-          <h2 className="text-xl font-bold text-gray-900 mb-3">로드맵 생성 중</h2>
-          <p className="text-gray-500 text-sm leading-relaxed mb-2">{loadingMsg}</p>
-          <p className="text-xs text-gray-400">약 30초 정도 소요됩니다</p>
-          <div className="mt-6 bg-white rounded-2xl p-4 border border-indigo-100">
-            <p className="text-sm text-gray-600 font-medium">&ldquo;{form.goal}&rdquo;</p>
-            <div className="flex gap-2 mt-2 justify-center flex-wrap">
-              <span className="badge bg-indigo-100 text-indigo-700">{form.category}</span>
-              <span className="badge bg-purple-100 text-purple-700">{form.duration_weeks}주</span>
-              <span className="badge bg-blue-100 text-blue-700">{form.current_level}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -262,8 +217,12 @@ export default function CreatePage() {
             </div>
           )}
 
-          <button type="submit" className="btn-primary w-full py-4 text-base">
-            🤖 AI로 로드맵 생성하기
+          <button
+            type="submit"
+            disabled={loading}
+            className="btn-primary w-full py-4 text-base disabled:opacity-60"
+          >
+            {loading ? '생성 요청 중...' : '🤖 AI로 로드맵 생성하기'}
           </button>
         </form>
       </main>

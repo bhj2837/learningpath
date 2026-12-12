@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { useRouter, useParams } from 'next/navigation'
 import { api } from '@/lib/api'
 import { BackHeader } from '@/app/components/Header'
+import { GeneratingScreen, GenerationFailedScreen } from '@/app/components/GenerationStatus'
 import {
   DEFAULT_RESOURCE_ICON,
   RESOURCE_ICONS,
@@ -163,6 +164,7 @@ export default function RoadmapDetailPage() {
   const [roadmap, setRoadmap] = useState(null)
   const [loading, setLoading] = useState(true)
   const [statusLoading, setStatusLoading] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -184,6 +186,34 @@ export default function RoadmapDetailPage() {
       cancelled = true
     }
   }, [checked, params.id, router, handleAuthError])
+
+  // 백그라운드 생성이 끝날 때까지 3초마다 상태를 확인한다
+  const isGenerating = roadmap?.generation_status === 'pending'
+  useEffect(() => {
+    if (!isGenerating) return
+    const interval = setInterval(async () => {
+      try {
+        setRoadmap(await api.getRoadmap(params.id))
+      } catch (err) {
+        handleAuthError(err)
+        // 일시적인 네트워크 오류는 다음 주기에 다시 시도한다
+      }
+    }, 3000)
+    return () => clearInterval(interval)
+  }, [isGenerating, params.id, handleAuthError])
+
+  const handleRetry = async () => {
+    setRetrying(true)
+    setError('')
+    try {
+      setRoadmap(await api.retryGeneration(roadmap.id))
+    } catch (err) {
+      if (handleAuthError(err)) return
+      setError(err.message || '다시 시도하지 못했습니다.')
+    } finally {
+      setRetrying(false)
+    }
+  }
 
   const handleChecklistToggle = async (weekId, checklistId) => {
     setError('')
@@ -234,6 +264,20 @@ export default function RoadmapDetailPage() {
   }
 
   if (!roadmap) return null
+
+  if (roadmap.generation_status === 'pending') {
+    return <GeneratingScreen roadmap={roadmap} />
+  }
+  if (roadmap.generation_status === 'failed') {
+    return (
+      <GenerationFailedScreen
+        roadmap={roadmap}
+        onRetry={handleRetry}
+        retrying={retrying}
+        error={error}
+      />
+    )
+  }
 
   // Stats
   const totalChecks = roadmap.weeks?.reduce((s, w) => s + (w.checklists?.length || 0), 0) || 0
@@ -291,7 +335,7 @@ export default function RoadmapDetailPage() {
               <div className="text-xs text-gray-400 mt-0.5">총 주차</div>
             </div>
             <div className="text-center">
-              <div className="text-2xl font-bold text-indigo-600">{roadmap.daily_hours}</div>
+              <div className="text-2xl font-bold text-indigo-600">{Number(roadmap.daily_hours)}</div>
               <div className="text-xs text-gray-400 mt-0.5">하루 시간</div>
             </div>
             <div className="text-center">

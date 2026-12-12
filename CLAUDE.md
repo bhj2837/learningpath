@@ -16,7 +16,7 @@ Claude API 기반 개인 맞춤 학습 로드맵 자동 생성 플랫폼.
 learningpath/
 ├── backend/
 │   ├── config/          # settings, urls, wsgi
-│   ├── roadmaps/        # Roadmap / Week / Checklist
+│   ├── roadmaps/        # Roadmap / Week / Checklist, ai.py(Claude 호출), generation.py(백그라운드 생성)
 │   ├── users/           # 회원가입·로그인·프로필 (Token 인증)
 │   ├── manage.py
 │   ├── pyproject.toml   # ruff 설정
@@ -43,7 +43,14 @@ learningpath/
 | `Week` | roadmap(FK), week_number, title, description, estimated_hours, resources(JSON), project_suggestion |
 | `Checklist` | week(FK), content, is_completed, completed_at |
 
+`Roadmap.generation_status`(pending/ready/failed)는 AI 생성 진행 상태다. 학습 상태인 `status`와 별개.
 `Week`는 `(roadmap, week_number)` 유니크 제약이 걸려 있다.
+
+### AI 생성 흐름
+`generate` API가 pending 로드맵을 만들고 즉시 202 → `roadmaps/generation.py`의 스레드 풀이
+`roadmaps/ai.py`(Structured outputs, 스트리밍)로 Claude를 호출해 주차를 채우고 ready/failed로 바꾼다.
+프론트 상세 화면은 pending 동안 3초마다 폴링한다. 10분 넘은 pending은 조회 시 failed로 정리된다.
+별도 큐(Redis/Celery) 없이 프로세스 내 스레드를 쓰는 것은 포트폴리오 규모를 위한 의도된 선택이다.
 진도는 별도 모델 없이 `Checklist.is_completed` 집계로만 계산한다.
 
 ### 백엔드 ↔ 프론트 동기화 지점
@@ -53,7 +60,7 @@ learningpath/
 |---|---|---|
 | `Roadmap.CATEGORY_CHOICES` | `constants.js` `CATEGORIES` | 생성 요청이 400 |
 | `Roadmap.LEVEL_CHOICES` | `constants.js` `LEVELS` | 생성 요청이 400 |
-| `views.RESOURCE_TYPES` | `constants.js` `RESOURCE_ICONS` | 자료 아이콘 누락 |
+| `generation.RESOURCE_TYPES`, `ai.ResourceType` | `constants.js` `RESOURCE_ICONS` | 자료 아이콘 누락 |
 
 ## API 엔드포인트
 ```
@@ -63,7 +70,8 @@ POST   /api/users/logout/
 GET    /api/users/profile/
 
 GET    /api/roadmaps/roadmaps/                       내 로드맵 목록
-POST   /api/roadmaps/roadmaps/generate/              AI 로드맵 생성 (throttle: 10/시간)
+POST   /api/roadmaps/roadmaps/generate/              AI 로드맵 생성 시작 → 202 + pending (throttle: 10/시간, 하루 5개)
+POST   /api/roadmaps/roadmaps/{id}/retry/            생성 실패한 로드맵 재시도 (같은 throttle)
 GET    /api/roadmaps/roadmaps/{id}/
 PATCH  /api/roadmaps/roadmaps/{id}/
 DELETE /api/roadmaps/roadmaps/{id}/
@@ -87,7 +95,9 @@ GET    /healthz/                                     헬스체크 (인증 불필
 | `ALLOWED_HOSTS` | 운영 필수 | 쉼표 구분 |
 | `CORS_ALLOWED_ORIGINS` | | 쉼표 구분 |
 | `DATABASE_URL` | | 미설정 시 SQLite |
-| `ANTHROPIC_MODEL` | | 기본값 `claude-haiku-4-5` |
+| `ANTHROPIC_MODEL` | | 기본값 `claude-haiku-5-5` |
+| `ANTHROPIC_EFFORT` | | 기본값 `low` |
+| `ROADMAP_DAILY_LIMIT` | | 사용자별 24시간 생성 한도, 기본값 `5` |
 
 프론트엔드는 `NEXT_PUBLIC_API_URL`로 백엔드 주소를 지정한다.
 
@@ -108,7 +118,7 @@ npm run dev
 
 ## 테스트 · 린트
 ```bash
-cd backend && python manage.py test        # 36개
+cd backend && python manage.py test        # 47개
 cd backend && ruff check .                 # pip install ruff
 cd frontend && npm run lint
 ```
