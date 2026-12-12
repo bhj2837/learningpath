@@ -97,8 +97,14 @@ export const api = {
     }),
 
   // ── 로드맵 ─────────────────────────────────────────
-  getRoadmaps: () =>
-    request(`/api/roadmaps/roadmaps/`, {
+  getMeta: () =>
+    request('/api/roadmaps/roadmaps/meta/', {
+      headers: getAuthHeaders(),
+    }),
+
+  /** 페이지네이션 응답 {count, next, results}를 그대로 돌려준다. */
+  getRoadmaps: (page = 1) =>
+    request(`/api/roadmaps/roadmaps/?page=${page}`, {
       headers: getAuthHeaders(),
     }),
 

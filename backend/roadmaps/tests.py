@@ -63,11 +63,20 @@ class OwnershipIsolationTests(RoadmapTestMixin, APITestCase):
         res = self.client.get(f"/api/roadmaps/weeks/{self.week.id}/")
         self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_other_user_cannot_delete_week(self):
+    def test_other_user_cannot_edit_week(self):
         self.auth(self.other)
-        res = self.client.delete(f"/api/roadmaps/weeks/{self.week.id}/")
+        res = self.client.patch(
+            f"/api/roadmaps/weeks/{self.week.id}/", {"title": "침입"}, format="json"
+        )
         self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
-        self.assertTrue(Week.objects.filter(id=self.week.id).exists())
+        self.week.refresh_from_db()
+        self.assertEqual(self.week.title, "1주차")
+
+    def test_other_user_cannot_delete_checklist(self):
+        self.auth(self.other)
+        res = self.client.delete(f"/api/roadmaps/checklists/{self.checklist.id}/")
+        self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertTrue(Checklist.objects.filter(id=self.checklist.id).exists())
 
     def test_other_user_cannot_toggle_checklist(self):
         self.auth(self.other)
@@ -89,23 +98,16 @@ class OwnershipIsolationTests(RoadmapTestMixin, APITestCase):
         self.roadmap.refresh_from_db()
         self.assertEqual(self.roadmap.status, "in_progress")
 
-    def test_cannot_attach_week_to_foreign_roadmap(self):
-        """FK로 남의 로드맵을 지정하는 쓰기 요청은 거부되어야 한다."""
+    def test_cannot_attach_checklist_to_foreign_week(self):
+        """FK로 남의 주차를 지정하는 쓰기 요청은 거부되어야 한다."""
         self.auth(self.other)
         res = self.client.post(
-            "/api/roadmaps/weeks/",
-            {
-                "roadmap": self.roadmap.id,
-                "week_number": 99,
-                "title": "침입",
-                "description": "설명",
-                "estimated_hours": 1,
-                "resources": [],
-            },
+            "/api/roadmaps/checklists/",
+            {"week": self.week.id, "content": "침입"},
             format="json",
         )
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertFalse(Week.objects.filter(week_number=99).exists())
+        self.assertFalse(Checklist.objects.filter(content="침입").exists())
 
     def test_owner_can_toggle_checklist(self):
         self.auth(self.owner)
@@ -158,6 +160,97 @@ class OwnershipIsolationTests(RoadmapTestMixin, APITestCase):
         self.assertIn(
             res.status_code,
             (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        )
+
+
+class ApiSurfaceTests(RoadmapTestMixin, APITestCase):
+    """프론트가 쓰지 않는 쓰기 경로가 데이터 정합성을 깨지 않도록 막혀 있어야 한다."""
+
+    def setUp(self):
+        super().setUp()
+        self.auth(self.owner)
+
+    def test_list_is_lightweight_with_progress_counts(self):
+        self.client.post(f"/api/roadmaps/checklists/{self.checklist.id}/toggle_complete/")
+        res = self.client.get("/api/roadmaps/roadmaps/")
+        item = results_of(res)[0]
+        self.assertNotIn("weeks", item)
+        self.assertEqual(item["total_checklists"], 1)
+        self.assertEqual(item["completed_checklists"], 1)
+        self.assertIn("count", res.data)  # 프론트 페이지네이션이 의존
+
+    def test_list_query_count_does_not_grow_with_roadmaps(self):
+        for i in range(5):
+            Roadmap.objects.create(
+                user=self.owner, title=f"r{i}", goal="g", category="개발",
+                duration_weeks=1, daily_hours=1, current_level="초급",
+            )
+        # stale 정리 + count + 목록 = 로드맵 수와 무관한 상수 개수
+        with self.assertNumQueries(3):
+            self.client.get("/api/roadmaps/roadmaps/")
+
+    def test_plain_create_is_not_allowed(self):
+        res = self.client.post(
+            "/api/roadmaps/roadmaps/",
+            {"title": "x", "goal": "x", "category": "개발", "duration_weeks": 1,
+             "daily_hours": 1, "current_level": "초급"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_patch_only_changes_title_and_status(self):
+        res = self.client.patch(
+            f"/api/roadmaps/roadmaps/{self.roadmap.id}/",
+            {"title": "새 제목", "goal": "바뀌면 안 됨", "duration_weeks": 16},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.roadmap.refresh_from_db()
+        self.assertEqual(self.roadmap.title, "새 제목")
+        self.assertEqual(self.roadmap.goal, "React 배우기")
+        self.assertEqual(self.roadmap.duration_weeks, 4)
+
+    def test_weeks_cannot_be_created_or_deleted(self):
+        res = self.client.post(
+            "/api/roadmaps/weeks/",
+            {"roadmap": self.roadmap.id, "week_number": 9, "title": "t",
+             "description": "d", "estimated_hours": 1},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        res = self.client.delete(f"/api/roadmaps/weeks/{self.week.id}/")
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_week_patch_keeps_structure(self):
+        res = self.client.patch(
+            f"/api/roadmaps/weeks/{self.week.id}/",
+            {"title": "고친 제목", "week_number": 7},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.week.refresh_from_db()
+        self.assertEqual(self.week.title, "고친 제목")
+        self.assertEqual(self.week.week_number, 1)
+
+    def test_checklist_completion_only_via_toggle(self):
+        res = self.client.patch(
+            f"/api/roadmaps/checklists/{self.checklist.id}/",
+            {"is_completed": True, "content": "고친 항목"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.checklist.refresh_from_db()
+        self.assertEqual(self.checklist.content, "고친 항목")
+        self.assertFalse(self.checklist.is_completed)
+
+    def test_meta_matches_model_choices(self):
+        res = self.client.get("/api/roadmaps/roadmaps/meta/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["categories"], [v for v, _ in Roadmap.CATEGORY_CHOICES])
+        self.assertEqual(res.data["levels"], [v for v, _ in Roadmap.LEVEL_CHOICES])
+        self.assertEqual(res.data["duration_weeks"]["max"], Roadmap.MAX_WEEKS)
+        self.assertEqual(
+            set(res.data["resource_types"]), {"video", "article", "course", "book", "docs"}
         )
 
 

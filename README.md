@@ -53,7 +53,7 @@
 | **Backend** | Django 5.2, Django REST Framework |
 | **AI** | Anthropic Claude API (`ANTHROPIC_MODEL`, 기본 `claude-haiku-5-5`), Structured outputs |
 | **Database** | SQLite (개발) / PostgreSQL (운영) |
-| **인증** | DRF Token Authentication |
+| **인증** | DRF Token Authentication (14일 만료) |
 | **배포** | Vercel (Frontend) + Railway (Backend) |
 
 ---
@@ -98,7 +98,7 @@ python manage.py runserver   # http://localhost:8000
 ### 테스트 · 린트
 ```bash
 cd backend
-python manage.py test        # 47개 (IDOR·입력검증·인증·저장 회귀)
+python manage.py test        # 58개 (IDOR·입력검증·인증·저장 회귀)
 pip install ruff && ruff check .
 ```
 

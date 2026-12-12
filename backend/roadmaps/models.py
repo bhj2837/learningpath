@@ -14,6 +14,8 @@ class Roadmap(models.Model):
         (GENERATION_FAILED, "생성 실패"),
     ]
 
+    MIN_WEEKS, MAX_WEEKS = 1, 16
+
     STATUS_CHOICES = [
         ("in_progress", "진행중"),
         ("completed", "완료"),
@@ -39,7 +41,7 @@ class Roadmap(models.Model):
     goal = models.TextField()
     category = models.CharField(max_length=50, choices=CATEGORY_CHOICES)
     duration_weeks = models.IntegerField(
-        validators=[MinValueValidator(1), MaxValueValidator(52)]
+        validators=[MinValueValidator(MIN_WEEKS), MaxValueValidator(MAX_WEEKS)]
     )
     daily_hours = models.DecimalField(
         max_digits=4,

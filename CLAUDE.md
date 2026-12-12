@@ -17,7 +17,7 @@ learningpath/
 ├── backend/
 │   ├── config/          # settings, urls, wsgi
 │   ├── roadmaps/        # Roadmap / Week / Checklist, ai.py(Claude 호출), generation.py(백그라운드 생성)
-│   ├── users/           # 회원가입·로그인·프로필 (Token 인증)
+│   ├── users/           # 회원가입·로그인·프로필 (만료되는 Token 인증)
 │   ├── manage.py
 │   ├── pyproject.toml   # ruff 설정
 │   └── requirements.txt
@@ -27,7 +27,7 @@ learningpath/
 │   │   └── ...          # /, /auth, /create, /dashboard, /roadmaps/[id]
 │   └── lib/
 │       ├── api.js       # API 클라이언트 (ApiError로 status 전달)
-│       ├── constants.js # 카테고리·수준·상태·자료 아이콘 (백엔드와 동기화 필요)
+│       ├── constants.js # 표현용 색상·아이콘·예시 문구 (선택지 목록은 /meta API)
 │       └── useAuth.js   # useRequireAuth / useIsLoggedIn
 ├── .github/workflows/ci.yml
 ├── .editorconfig        # UTF-8 / LF 고정 (아래 주의사항 1번 재발 방지)
@@ -53,14 +53,11 @@ learningpath/
 별도 큐(Redis/Celery) 없이 프로세스 내 스레드를 쓰는 것은 포트폴리오 규모를 위한 의도된 선택이다.
 진도는 별도 모델 없이 `Checklist.is_completed` 집계로만 계산한다.
 
-### 백엔드 ↔ 프론트 동기화 지점
-아래 세 쌍은 한쪽만 바꾸면 **런타임에 조용히 깨진다**. 함께 수정할 것.
-
-| 백엔드 | 프론트 | 어긋나면 |
-|---|---|---|
-| `Roadmap.CATEGORY_CHOICES` | `constants.js` `CATEGORIES` | 생성 요청이 400 |
-| `Roadmap.LEVEL_CHOICES` | `constants.js` `LEVELS` | 생성 요청이 400 |
-| `generation.RESOURCE_TYPES`, `ai.ResourceType` | `constants.js` `RESOURCE_ICONS` | 자료 아이콘 누락 |
+### 백엔드 ↔ 프론트 동기화
+카테고리·수준·상태 목록과 생성 입력 범위는 **백엔드가 단일 출처**다.
+생성 화면은 `GET /api/roadmaps/roadmaps/meta/`로 받아 쓰므로 프론트에 하드코딩하지 않는다.
+`constants.js`에는 표현용 맵(카테고리 색상, 상태 색상, 자료 아이콘)만 있고,
+키가 없으면 기본값으로 대체되므로 새 값을 추가해도 화면이 깨지지 않는다(색만 기본값).
 
 ## API 엔드포인트
 ```
@@ -69,13 +66,18 @@ POST   /api/users/login/                             로그인 (인증 불필요
 POST   /api/users/logout/
 GET    /api/users/profile/
 
-GET    /api/roadmaps/roadmaps/                       내 로드맵 목록
+GET    /api/roadmaps/roadmaps/                       내 로드맵 목록 (페이지당 20, 주차 없이 진도 집계만)
+GET    /api/roadmaps/roadmaps/meta/                  생성 화면 선택지·입력 범위
 POST   /api/roadmaps/roadmaps/generate/              AI 로드맵 생성 시작 → 202 + pending (throttle: 10/시간, 하루 5개)
 POST   /api/roadmaps/roadmaps/{id}/retry/            생성 실패한 로드맵 재시도 (같은 throttle)
 GET    /api/roadmaps/roadmaps/{id}/
-PATCH  /api/roadmaps/roadmaps/{id}/
+PATCH  /api/roadmaps/roadmaps/{id}/                  제목·학습 상태만 수정 가능
 DELETE /api/roadmaps/roadmaps/{id}/
 
+PATCH  /api/roadmaps/weeks/{id}/                     주차 내용 수정 (생성·삭제 없음)
+POST   /api/roadmaps/checklists/                     체크리스트 항목 추가
+PATCH  /api/roadmaps/checklists/{id}/                항목 내용 수정 (완료 여부는 토글로만)
+DELETE /api/roadmaps/checklists/{id}/
 POST   /api/roadmaps/checklists/{id}/toggle_complete/
 
 GET    /healthz/                                     헬스체크 (인증 불필요)
@@ -97,6 +99,7 @@ GET    /healthz/                                     헬스체크 (인증 불필
 | `DATABASE_URL` | | 미설정 시 SQLite |
 | `ANTHROPIC_MODEL` | | 기본값 `claude-haiku-5-5` |
 | `ANTHROPIC_EFFORT` | | 기본값 `low` |
+| `TOKEN_TTL_DAYS` | | 로그인 토큰 유효 기간(일), 기본값 `14` |
 | `ROADMAP_DAILY_LIMIT` | | 사용자별 24시간 생성 한도, 기본값 `5` |
 
 프론트엔드는 `NEXT_PUBLIC_API_URL`로 백엔드 주소를 지정한다.
@@ -118,7 +121,7 @@ npm run dev
 
 ## 테스트 · 린트
 ```bash
-cd backend && python manage.py test        # 47개
+cd backend && python manage.py test        # 58개
 cd backend && ruff check .                 # pip install ruff
 cd frontend && npm run lint
 ```

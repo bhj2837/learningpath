@@ -2,20 +2,26 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
+from django.db.models import Count, Q
 from django.utils import timezone
-from rest_framework import permissions, status, viewsets
+from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from .generation import expire_stale_generations, start_generation
+from .generation import RESOURCE_TYPES, expire_stale_generations, start_generation
 from .models import Checklist, Roadmap, Week
-from .serializers import ChecklistSerializer, RoadmapSerializer, WeekSerializer
+from .serializers import (
+    ChecklistSerializer,
+    RoadmapListSerializer,
+    RoadmapSerializer,
+    WeekSerializer,
+)
 
 logger = logging.getLogger(__name__)
 
-# AI 생성 입력 허용 범위 (프론트 슬라이더 범위와 일치시킬 것)
-MIN_WEEKS, MAX_WEEKS = 1, 16
-MIN_DAILY_HOURS, MAX_DAILY_HOURS = 0.5, 12
+# AI 생성 입력 허용 범위. 프론트는 /meta API로 이 값을 받아 쓴다 (하드코딩 금지).
+MIN_WEEKS, MAX_WEEKS = Roadmap.MIN_WEEKS, Roadmap.MAX_WEEKS
+MIN_DAILY_HOURS, MAX_DAILY_HOURS, DAILY_HOURS_STEP = 0.5, 8, 0.5
 MAX_GOAL_LENGTH = 500
 
 VALID_CATEGORIES = {value for value, _ in Roadmap.CATEGORY_CHOICES}
@@ -35,15 +41,57 @@ class OwnedByUserMixin:
         return self.queryset.filter(**{self.owner_lookup: self.request.user})
 
 
-class RoadmapViewSet(viewsets.ModelViewSet):
-    serializer_class = RoadmapSerializer
+class RoadmapViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """
+    로드맵은 generate로만 만든다 (일반 POST 생성 없음).
+    수정은 제목·학습 상태만 가능하다 (serializers.ROADMAP_WRITABLE_FIELDS).
+    """
+
     permission_classes = [permissions.IsAuthenticated]
+
+    def get_serializer_class(self):
+        return RoadmapListSerializer if self.action == "list" else RoadmapSerializer
 
     def get_queryset(self):
         expire_stale_generations(self.request.user)
-        # 중첩 직렬화(weeks → checklists)로 인한 N+1 쿼리 방지
-        return Roadmap.objects.filter(user=self.request.user).prefetch_related(
-            "weeks__checklists"
+        queryset = Roadmap.objects.filter(user=self.request.user)
+        if self.action == "list":
+            # 목록은 주차 내용 없이 진도 집계만 DB에서 계산한다
+            return queryset.annotate(
+                total_checklists=Count("weeks__checklists"),
+                completed_checklists=Count(
+                    "weeks__checklists", filter=Q(weeks__checklists__is_completed=True)
+                ),
+            )
+        # 상세는 중첩 직렬화(weeks → checklists)로 인한 N+1 쿼리를 막는다
+        return queryset.prefetch_related("weeks__checklists")
+
+    @action(detail=False, methods=["get"])
+    def meta(self, request):
+        """생성 화면이 쓰는 선택지·입력 범위. 백엔드가 단일 출처다."""
+        return Response(
+            {
+                "categories": [value for value, _ in Roadmap.CATEGORY_CHOICES],
+                "levels": [value for value, _ in Roadmap.LEVEL_CHOICES],
+                "statuses": [
+                    {"value": value, "label": label} for value, label in Roadmap.STATUS_CHOICES
+                ],
+                "resource_types": sorted(RESOURCE_TYPES),
+                "duration_weeks": {"min": MIN_WEEKS, "max": MAX_WEEKS, "step": 1},
+                "daily_hours": {
+                    "min": MIN_DAILY_HOURS,
+                    "max": MAX_DAILY_HOURS,
+                    "step": DAILY_HOURS_STEP,
+                },
+                "max_goal_length": MAX_GOAL_LENGTH,
+                "daily_generation_limit": settings.ROADMAP_DAILY_LIMIT,
+            }
         )
 
     def get_throttles(self):
@@ -51,9 +99,6 @@ class RoadmapViewSet(viewsets.ModelViewSet):
         if self.action in ("generate", "retry"):
             self.throttle_scope = "roadmap_generate"
         return super().get_throttles()
-
-    def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
 
     @action(detail=False, methods=["post"])
     def generate(self, request):
@@ -156,7 +201,15 @@ class RoadmapViewSet(viewsets.ModelViewSet):
         }, None
 
 
-class WeekViewSet(OwnedByUserMixin, viewsets.ModelViewSet):
+class WeekViewSet(
+    OwnedByUserMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """주차는 AI가 만든다. 사용자는 제목·설명 등 내용만 고칠 수 있다 (생성·삭제 없음)."""
+
     queryset = Week.objects.all()
     serializer_class = WeekSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -164,6 +217,8 @@ class WeekViewSet(OwnedByUserMixin, viewsets.ModelViewSet):
 
 
 class ChecklistViewSet(OwnedByUserMixin, viewsets.ModelViewSet):
+    """체크리스트 항목은 추가·수정·삭제할 수 있다. 완료 여부는 toggle_complete로만 바꾼다."""
+
     queryset = Checklist.objects.all()
     serializer_class = ChecklistSerializer
     permission_classes = [permissions.IsAuthenticated]

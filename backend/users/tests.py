@@ -131,3 +131,37 @@ class DeploymentSettingsTests(APITestCase):
 
         backend = settings.CACHES["default"]["BACKEND"]
         self.assertNotIn("locmem", backend.lower())
+
+
+class TokenExpiryTests(ThrottleResetMixin, APITestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_user(username="tok", password="Tok!pass12345")
+
+    def _login(self):
+        return self.client.post(
+            "/api/users/login/", {"username": "tok", "password": "Tok!pass12345"}, format="json"
+        )
+
+    def _age_token(self, key, days):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        Token.objects.filter(key=key).update(created=timezone.now() - timedelta(days=days))
+
+    def test_expired_token_is_rejected_and_deleted(self):
+        key = self._login().data["token"]
+        self._age_token(key, 30)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {key}")
+        res = self.client.get("/api/users/profile/")
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertFalse(Token.objects.filter(key=key).exists())
+
+    def test_login_reissues_expired_token(self):
+        old = self._login().data["token"]
+        self._age_token(old, 30)
+        new = self._login().data["token"]
+        self.assertNotEqual(old, new)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {new}")
+        self.assertEqual(self.client.get("/api/users/profile/").status_code, status.HTTP_200_OK)

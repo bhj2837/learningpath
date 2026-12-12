@@ -1,15 +1,9 @@
 'use client'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { api } from '@/lib/api'
 import { BackHeader } from '@/app/components/Header'
-import {
-  CATEGORIES,
-  DAILY_HOURS,
-  DURATION,
-  GOAL_EXAMPLES,
-  LEVELS,
-} from '@/lib/constants'
+import { GOAL_EXAMPLES } from '@/lib/constants'
 import { useRequireAuth } from '@/lib/useAuth'
 
 export default function CreatePage() {
@@ -17,13 +11,38 @@ export default function CreatePage() {
   const { checked, handleAuthError } = useRequireAuth()
   const [form, setForm] = useState({
     goal: '',
-    category: CATEGORIES[0],
+    category: '',
     duration_weeks: 4,
     daily_hours: 2,
-    current_level: LEVELS[1],
+    current_level: '',
   })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  // 선택지·입력 범위는 백엔드(/meta)가 단일 출처다. 프론트에 하드코딩하지 않는다.
+  const [meta, setMeta] = useState(null)
+
+  useEffect(() => {
+    if (!checked) return
+    let cancelled = false
+    api
+      .getMeta()
+      .then((data) => {
+        if (cancelled) return
+        setMeta(data)
+        setForm((prev) => ({
+          ...prev,
+          category: prev.category || data.categories[0],
+          current_level: prev.current_level || data.levels[Math.min(1, data.levels.length - 1)],
+        }))
+      })
+      .catch((err) => {
+        if (handleAuthError(err) || cancelled) return
+        setError(err.message || '생성 옵션을 불러오지 못했습니다.')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [checked, handleAuthError])
 
   const NUMERIC_FIELDS = ['duration_weeks', 'daily_hours']
 
@@ -55,6 +74,18 @@ export default function CreatePage() {
 
   if (!checked) return null
 
+  if (!meta) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center px-6">
+        {error ? (
+          <p role="alert" className="text-red-600 text-sm">{error}</p>
+        ) : (
+          <div className="animate-spin rounded-full h-10 w-10 border-2 border-indigo-600 border-t-transparent" />
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen bg-gray-50">
       <BackHeader title="새 학습 로드맵 생성" />
@@ -80,7 +111,7 @@ export default function CreatePage() {
               placeholder="예: React를 배워서 웹 개발을 시작하고 싶어요"
               className="input-field resize-none"
               rows={3}
-              maxLength={500}
+              maxLength={meta.max_goal_length}
               required
             />
             <div className="flex flex-wrap gap-2 mt-3">
@@ -105,7 +136,7 @@ export default function CreatePage() {
                 <span aria-hidden="true">📂</span> 카테고리
               </legend>
               <div className="flex flex-wrap gap-2">
-                {CATEGORIES.map((cat) => (
+                {meta.categories.map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -128,7 +159,7 @@ export default function CreatePage() {
                 <span aria-hidden="true">📊</span> 현재 수준
               </legend>
               <div className="flex flex-wrap gap-2">
-                {LEVELS.map((level) => (
+                {meta.levels.map((level) => (
                   <button
                     key={level}
                     type="button"
@@ -158,16 +189,16 @@ export default function CreatePage() {
                 id="duration_weeks"
                 type="range"
                 name="duration_weeks"
-                min={DURATION.min}
-                max={DURATION.max}
-                step={DURATION.step}
+                min={meta.duration_weeks.min}
+                max={meta.duration_weeks.max}
+                step={meta.duration_weeks.step}
                 value={form.duration_weeks}
                 onChange={handleChange}
                 className="w-full accent-indigo-600"
               />
               <div className="flex justify-between text-xs text-gray-400 mt-1">
-                <span>{DURATION.min}주</span>
-                <span>{DURATION.max}주</span>
+                <span>{meta.duration_weeks.min}주</span>
+                <span>{meta.duration_weeks.max}주</span>
               </div>
             </div>
 
@@ -180,16 +211,16 @@ export default function CreatePage() {
                 id="daily_hours"
                 type="range"
                 name="daily_hours"
-                min={DAILY_HOURS.min}
-                max={DAILY_HOURS.max}
-                step={DAILY_HOURS.step}
+                min={meta.daily_hours.min}
+                max={meta.daily_hours.max}
+                step={meta.daily_hours.step}
                 value={form.daily_hours}
                 onChange={handleChange}
                 className="w-full accent-indigo-600"
               />
               <div className="flex justify-between text-xs text-gray-400 mt-1">
-                <span>{DAILY_HOURS.min}시간</span>
-                <span>{DAILY_HOURS.max}시간</span>
+                <span>{meta.daily_hours.min}시간</span>
+                <span>{meta.daily_hours.max}시간</span>
               </div>
             </div>
           </div>
