@@ -1,8 +1,8 @@
 <div align="center">
 
 <img src="https://img.shields.io/badge/Claude_AI-Powered-6366f1?style=for-the-badge&logo=anthropic&logoColor=white" />
-<img src="https://img.shields.io/badge/Next.js-14-black?style=for-the-badge&logo=next.js&logoColor=white" />
-<img src="https://img.shields.io/badge/Django-5.0-092E20?style=for-the-badge&logo=django&logoColor=white" />
+<img src="https://img.shields.io/badge/Next.js-16-black?style=for-the-badge&logo=next.js&logoColor=white" />
+<img src="https://img.shields.io/badge/Django-5.2-092E20?style=for-the-badge&logo=django&logoColor=white" />
 <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white" />
 <img src="https://img.shields.io/badge/TailwindCSS-3.0-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white" />
 
@@ -49,7 +49,7 @@
 
 | 영역 | 기술 |
 |------|------|
-| **Frontend** | Next.js 14 (App Router), Tailwind CSS |
+| **Frontend** | Next.js 16 (App Router), React 19, Tailwind CSS |
 | **Backend** | Django 5.2, Django REST Framework |
 | **AI** | Anthropic Claude API (`ANTHROPIC_MODEL`, 기본 `claude-haiku-4-5`) |
 | **Database** | SQLite (개발) / PostgreSQL (운영) |
@@ -62,7 +62,7 @@
 
 ### 사전 요구사항
 - Python 3.11+
-- Node.js 18+
+- Node.js 20.9+
 - Anthropic API Key
 
 ### 1. 저장소 클론
@@ -98,7 +98,7 @@ python manage.py runserver   # http://localhost:8000
 ### 테스트 · 린트
 ```bash
 cd backend
-python manage.py test        # 34개 (IDOR·입력검증·인증·저장 회귀)
+python manage.py test        # 36개 (IDOR·입력검증·인증·저장 회귀)
 pip install ruff && ruff check .
 ```
 
@@ -168,7 +168,6 @@ learningpath/
 │   ├── users/
 │   │   ├── views.py          # 인증 API
 │   │   └── tests.py
-│   ├── Procfile              # Railway 배포 설정
 │   ├── pyproject.toml        # ruff 설정
 │   └── requirements.txt
 ├── frontend/                 # Next.js 프론트엔드

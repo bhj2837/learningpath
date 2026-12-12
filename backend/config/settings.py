@@ -143,9 +143,32 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+
+# ⚠️ STATICFILES_STORAGE는 Django 5.1에서 제거되어 5.2에서는 조용히 무시된다. STORAGES를 쓸 것.
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {
+        'BACKEND': (
+            # 테스트·로컬에서는 collectstatic 없이도 동작하도록 Manifest를 쓰지 않는다
+            'django.contrib.staticfiles.storage.StaticFilesStorage'
+            if DEBUG
+            else 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+        ),
+    },
+}
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+
+# throttle 카운터를 gunicorn worker 간에 공유하려면 프로세스 밖 캐시가 필요하다.
+# (기본 LocMemCache는 worker마다 따로 세서 한도가 worker 수만큼 늘어나고 재시작 시 초기화된다)
+# 테이블은 users/migrations/0001_create_cache_table.py 가 migrate 시 만든다.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'django_cache',
+    }
+}
 
 
 REST_FRAMEWORK = {

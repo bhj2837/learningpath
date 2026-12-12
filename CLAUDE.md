@@ -6,7 +6,7 @@ Claude API 기반 개인 맞춤 학습 로드맵 자동 생성 플랫폼.
 
 ## 기술 스택
 - Backend: Python 3.11 / Django 5.2 / Django REST Framework
-- Frontend: Next.js 14 (App Router, JavaScript) / Tailwind CSS
+- Frontend: Next.js 16 (App Router, JavaScript, React 19) / Tailwind CSS
 - DB: SQLite(개발) / PostgreSQL(운영, `DATABASE_URL`로 전환)
 - AI: Anthropic Claude API (`anthropic` 패키지)
 - 배포: Railway(백엔드) / Vercel(프론트엔드)
@@ -19,7 +19,6 @@ learningpath/
 │   ├── roadmaps/        # Roadmap / Week / Checklist
 │   ├── users/           # 회원가입·로그인·프로필 (Token 인증)
 │   ├── manage.py
-│   ├── Procfile
 │   ├── pyproject.toml   # ruff 설정
 │   └── requirements.txt
 ├── frontend/
@@ -33,7 +32,7 @@ learningpath/
 ├── .github/workflows/ci.yml
 ├── .editorconfig        # UTF-8 / LF 고정 (아래 주의사항 1번 재발 방지)
 ├── .env.example         # 환경변수 템플릿 (실제 .env는 커밋 금지)
-├── railway.toml
+├── railway.toml         # 백엔드 시작 명령의 유일한 출처 (Procfile 없음)
 └── README.md
 ```
 
@@ -109,7 +108,7 @@ npm run dev
 
 ## 테스트 · 린트
 ```bash
-cd backend && python manage.py test        # 34개
+cd backend && python manage.py test        # 36개
 cd backend && ruff check .                 # pip install ruff
 cd frontend && npm run lint
 ```
@@ -129,4 +128,4 @@ CI(`.github/workflows/ci.yml`)가 위 검사에 더해 BOM/UTF-16 검출, 시크
    실제 API 키가 평문으로 커밋·푸시된 적이 있다(해당 키는 폐기됨).
    설정값을 로그로 출력하는 `print()`도 금지한다.
 
-3. **커밋 전 `git status`로 추적 파일 수를 확인할 것.** 정상 상태의 추적 파일은 약 40개다.
+3. **커밋 전 `git status`로 추적 파일 수를 확인할 것.** 정상 상태의 추적 파일은 약 60개다.

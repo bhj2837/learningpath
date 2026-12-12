@@ -12,6 +12,15 @@ import {
 } from '@/lib/constants'
 import { useRequireAuth } from '@/lib/useAuth'
 
+const LOADING_MESSAGES = [
+  '🤖 AI가 목표를 분석하고 있어요...',
+  '📚 최적의 학습 순서를 설계 중이에요...',
+  '🎯 주차별 커리큘럼을 구성하고 있어요...',
+  '🔗 학습 자료를 선별하고 있어요...',
+  '✅ 체크리스트를 작성하고 있어요...',
+  '🎉 거의 완성됐어요! 조금만 기다려주세요...',
+]
+
 export default function CreatePage() {
   const router = useRouter()
   const { checked, handleAuthError } = useRequireAuth()
@@ -23,28 +32,18 @@ export default function CreatePage() {
     current_level: LEVELS[1],
   })
   const [loading, setLoading] = useState(false)
-  const [loadingMsg, setLoadingMsg] = useState('')
+  const [loadingStep, setLoadingStep] = useState(0)
   const [error, setError] = useState('')
 
-  // 로딩 중 메시지 순환
+  // 로딩 중 메시지 순환 (handleSubmit에서 0으로 초기화)
   useEffect(() => {
     if (!loading) return
-    const messages = [
-      '🤖 AI가 목표를 분석하고 있어요...',
-      '📚 최적의 학습 순서를 설계 중이에요...',
-      '🎯 주차별 커리큘럼을 구성하고 있어요...',
-      '🔗 학습 자료를 선별하고 있어요...',
-      '✅ 체크리스트를 작성하고 있어요...',
-      '🎉 거의 완성됐어요! 조금만 기다려주세요...',
-    ]
-    let i = 0
-    setLoadingMsg(messages[0])
     const interval = setInterval(() => {
-      i = (i + 1) % messages.length
-      setLoadingMsg(messages[i])
+      setLoadingStep((i) => (i + 1) % LOADING_MESSAGES.length)
     }, 5000)
     return () => clearInterval(interval)
   }, [loading])
+  const loadingMsg = LOADING_MESSAGES[loadingStep]
 
   const NUMERIC_FIELDS = ['duration_weeks', 'daily_hours']
 
@@ -61,6 +60,7 @@ export default function CreatePage() {
     e.preventDefault()
     const goal = form.goal.trim()
     if (!goal) { setError('학습 목표를 입력해주세요.'); return }
+    setLoadingStep(0)
     setLoading(true)
     setError('')
     try {
