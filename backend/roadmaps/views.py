@@ -119,7 +119,7 @@ class RoadmapViewSet(
         if error:
             return Response({"error": error}, status=status.HTTP_400_BAD_REQUEST)
 
-        if not settings.ANTHROPIC_API_KEY:
+        if not settings.ANTHROPIC_API_KEY and not settings.ROADMAP_FAKE_AI:
             logger.error("ANTHROPIC_API_KEY가 설정되지 않았습니다.")
             return Response(
                 {"error": "AI 서비스가 설정되지 않았습니다. 관리자에게 문의해주세요."},

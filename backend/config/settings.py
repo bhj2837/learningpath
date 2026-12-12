@@ -53,6 +53,10 @@ TOKEN_TTL_DAYS = int(os.getenv("TOKEN_TTL_DAYS", "14"))
 
 # 사용자 1명이 하루에 생성할 수 있는 로드맵 수 (AI 비용 상한)
 ROADMAP_DAILY_LIMIT = int(os.getenv("ROADMAP_DAILY_LIMIT", "5"))
+# 로컬 데모·E2E 전용: Claude 대신 고정된 가짜 응답을 쓴다 (roadmaps/fake_ai.py)
+ROADMAP_FAKE_AI = _env_bool("ROADMAP_FAKE_AI", False)
+if ROADMAP_FAKE_AI and not DEBUG:
+    raise ImproperlyConfigured("ROADMAP_FAKE_AI는 DJANGO_DEBUG=True일 때만 쓸 수 있습니다.")
 # True면 백그라운드 스레드 대신 요청 안에서 바로 생성한다 (테스트용)
 ROADMAP_GENERATION_INLINE = _env_bool("ROADMAP_GENERATION_INLINE", False)
 

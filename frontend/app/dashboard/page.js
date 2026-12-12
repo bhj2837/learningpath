@@ -1,6 +1,5 @@
 'use client'
 import { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { api } from '@/lib/api'
 import { AppHeader } from '@/app/components/Header'
@@ -14,7 +13,6 @@ const GENERATION_BADGES = {
 }
 
 function RoadmapCard({ roadmap, onDelete, onError }) {
-  const router = useRouter()
   const [deleting, setDeleting] = useState(false)
 
   // 완료된 체크리스트 비율 계산
@@ -23,8 +21,7 @@ function RoadmapCard({ roadmap, onDelete, onError }) {
   const doneChecks = roadmap.completed_checklists || 0
   const progress = totalChecks > 0 ? Math.round((doneChecks / totalChecks) * 100) : 0
 
-  const handleDelete = async (e) => {
-    e.stopPropagation()
+  const handleDelete = async () => {
     if (!confirm(`"${roadmap.title}" 로드맵을 삭제하시겠습니까?`)) return
     setDeleting(true)
     try {
@@ -40,10 +37,8 @@ function RoadmapCard({ roadmap, onDelete, onError }) {
   const status = GENERATION_BADGES[roadmap.generation_status] || statusInfo(roadmap.status)
 
   return (
-    <div
-      onClick={() => router.push(`/roadmaps/${roadmap.id}`)}
-      className="card hover:shadow-md transition-all cursor-pointer group"
-    >
+    // 카드 전체를 덮는 링크(제목의 ::after)로 클릭·키보드 모두 상세로 이동한다
+    <div className="card hover:shadow-md transition-all group relative focus-within:ring-2 focus-within:ring-indigo-400">
       <div className="flex items-start justify-between mb-3">
         <div className="flex gap-2 flex-wrap">
           <span className={`badge ${categoryColor}`}>{roadmap.category}</span>
@@ -54,13 +49,20 @@ function RoadmapCard({ roadmap, onDelete, onError }) {
           onClick={handleDelete}
           disabled={deleting}
           aria-label={`${roadmap.title} 로드맵 삭제`}
-          className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-gray-300 hover:text-red-500 transition-all text-lg leading-none"
+          className="relative z-10 opacity-0 group-hover:opacity-100 focus:opacity-100 text-gray-300 hover:text-red-500 transition-all text-lg leading-none"
         >
           <span aria-hidden="true">×</span>
         </button>
       </div>
 
-      <h3 className="font-semibold text-gray-900 text-lg mb-1 line-clamp-2">{roadmap.title}</h3>
+      <h3 className="font-semibold text-gray-900 text-lg mb-1 line-clamp-2">
+        <Link
+          href={`/roadmaps/${roadmap.id}`}
+          className="outline-none after:absolute after:inset-0 after:content-['']"
+        >
+          {roadmap.title}
+        </Link>
+      </h3>
       <p className="text-sm text-gray-500 mb-4 line-clamp-2">{roadmap.goal}</p>
 
       <div className="flex items-center gap-4 text-xs text-gray-400 mb-4">

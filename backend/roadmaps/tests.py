@@ -622,3 +622,32 @@ class ProductFeatureTests(RoadmapTestMixin, APITestCase):
             res = self.client.post(f"/api/roadmaps/weeks/{self.week.id}/regenerate/")
         self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
         mock_plan.assert_not_called()
+
+
+@override_settings(
+    ANTHROPIC_API_KEY=None, ROADMAP_FAKE_AI=True, ROADMAP_GENERATION_INLINE=True
+)
+class FakeAiModeTests(RoadmapTestMixin, APITestCase):
+    """키 없이 데모·E2E를 돌리는 가짜 AI 모드."""
+
+    def setUp(self):
+        super().setUp()
+        self.auth(self.owner)
+        patcher = patch("roadmaps.fake_ai.DELAY_SECONDS", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_generates_without_api_key(self):
+        res = self.client.post(
+            GENERATE_URL, {"goal": "Rust", "category": "개발", "duration_weeks": 3}, format="json"
+        )
+        roadmap = Roadmap.objects.get(id=res.data["id"])
+        self.assertEqual(roadmap.generation_status, Roadmap.GENERATION_READY)
+        self.assertEqual(roadmap.weeks.count(), 3)
+
+    def test_fail_keyword_simulates_failure(self):
+        res = self.client.post(
+            GENERATE_URL, {"goal": "FAIL", "category": "개발", "duration_weeks": 1}, format="json"
+        )
+        roadmap = Roadmap.objects.get(id=res.data["id"])
+        self.assertEqual(roadmap.generation_status, Roadmap.GENERATION_FAILED)
