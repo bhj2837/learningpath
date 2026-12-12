@@ -4,6 +4,18 @@ from django.db import models
 
 
 class Roadmap(models.Model):
+    # AI 생성은 백그라운드에서 진행된다. 프론트는 pending인 동안 상세 화면을 폴링한다.
+    GENERATION_PENDING = "pending"
+    GENERATION_READY = "ready"
+    GENERATION_FAILED = "failed"
+    GENERATION_STATUS_CHOICES = [
+        (GENERATION_PENDING, "생성 중"),
+        (GENERATION_READY, "생성 완료"),
+        (GENERATION_FAILED, "생성 실패"),
+    ]
+
+    MIN_WEEKS, MAX_WEEKS = 1, 16
+
     STATUS_CHOICES = [
         ("in_progress", "진행중"),
         ("completed", "완료"),
@@ -29,7 +41,7 @@ class Roadmap(models.Model):
     goal = models.TextField()
     category = models.CharField(max_length=50, choices=CATEGORY_CHOICES)
     duration_weeks = models.IntegerField(
-        validators=[MinValueValidator(1), MaxValueValidator(52)]
+        validators=[MinValueValidator(MIN_WEEKS), MaxValueValidator(MAX_WEEKS)]
     )
     daily_hours = models.DecimalField(
         max_digits=4,
@@ -40,6 +52,10 @@ class Roadmap(models.Model):
     status = models.CharField(
         max_length=20, choices=STATUS_CHOICES, default="in_progress"
     )
+    generation_status = models.CharField(
+        max_length=10, choices=GENERATION_STATUS_CHOICES, default=GENERATION_READY
+    )
+    generation_error = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

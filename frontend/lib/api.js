@@ -1,5 +1,24 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
+// 모든 요청에 타임아웃을 건다. AI 생성도 서버가 즉시 202를 주므로 길 필요가 없다.
+const REQUEST_TIMEOUT_MS = 20000;
+
+const request = (path, options = {}) =>
+  fetch(`${API_BASE}${path}`, {
+    ...options,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  })
+    .catch((err) => {
+      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      throw new ApiError(
+        timedOut
+          ? '서버 응답이 늦어지고 있습니다. 잠시 후 다시 시도해주세요.'
+          : '서버에 연결할 수 없습니다. 네트워크를 확인해주세요.',
+        0
+      );
+    })
+    .then(handleResponse);
+
 export const getAuthHeaders = () => {
   const token = typeof window !== 'undefined' ? localStorage.getItem('authToken') : null;
   return {
@@ -53,65 +72,77 @@ export const clearSession = () => {
 export const api = {
   // ── 인증 ──────────────────────────────────────────
   register: (username, email, password) =>
-    fetch(`${API_BASE}/api/users/register/`, {
+    request('/api/users/register/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, email, password }),
-    }).then(handleResponse),
+    }),
 
   login: (username, password) =>
-    fetch(`${API_BASE}/api/users/login/`, {
+    request(`/api/users/login/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
-    }).then(handleResponse),
+    }),
 
   logout: () =>
-    fetch(`${API_BASE}/api/users/logout/`, {
+    request(`/api/users/logout/`, {
       method: 'POST',
       headers: getAuthHeaders(),
-    }).then(handleResponse),
+    }),
 
   getProfile: () =>
-    fetch(`${API_BASE}/api/users/profile/`, {
+    request(`/api/users/profile/`, {
       headers: getAuthHeaders(),
-    }).then(handleResponse),
+    }),
 
   // ── 로드맵 ─────────────────────────────────────────
-  getRoadmaps: () =>
-    fetch(`${API_BASE}/api/roadmaps/roadmaps/`, {
+  getMeta: () =>
+    request('/api/roadmaps/roadmaps/meta/', {
       headers: getAuthHeaders(),
-    }).then(handleResponse),
+    }),
+
+  /** 페이지네이션 응답 {count, next, results}를 그대로 돌려준다. */
+  getRoadmaps: (page = 1) =>
+    request(`/api/roadmaps/roadmaps/?page=${page}`, {
+      headers: getAuthHeaders(),
+    }),
 
   getRoadmap: (id) =>
-    fetch(`${API_BASE}/api/roadmaps/roadmaps/${id}/`, {
+    request(`/api/roadmaps/roadmaps/${id}/`, {
       headers: getAuthHeaders(),
-    }).then(handleResponse),
+    }),
 
   generateRoadmap: (data) =>
-    fetch(`${API_BASE}/api/roadmaps/roadmaps/generate/`, {
+    request(`/api/roadmaps/roadmaps/generate/`, {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(data),
-    }).then(handleResponse),
+    }),
 
   deleteRoadmap: (id) =>
-    fetch(`${API_BASE}/api/roadmaps/roadmaps/${id}/`, {
+    request(`/api/roadmaps/roadmaps/${id}/`, {
       method: 'DELETE',
       headers: getAuthHeaders(),
-    }).then(handleResponse),
+    }),
 
   updateRoadmapStatus: (id, status) =>
-    fetch(`${API_BASE}/api/roadmaps/roadmaps/${id}/`, {
+    request(`/api/roadmaps/roadmaps/${id}/`, {
       method: 'PATCH',
       headers: getAuthHeaders(),
       body: JSON.stringify({ status }),
-    }).then(handleResponse),
+    }),
+
+  retryGeneration: (id) =>
+    request(`/api/roadmaps/roadmaps/${id}/retry/`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    }),
 
   // ── 체크리스트 ─────────────────────────────────────
   toggleChecklist: (id) =>
-    fetch(`${API_BASE}/api/roadmaps/checklists/${id}/toggle_complete/`, {
+    request(`/api/roadmaps/checklists/${id}/toggle_complete/`, {
       method: 'POST',
       headers: getAuthHeaders(),
-    }).then(handleResponse),
+    }),
 };

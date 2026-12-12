@@ -113,3 +113,55 @@ class HealthCheckTests(APITestCase):
         res = self.client.get("/healthz/")
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.json()["status"], "ok")
+
+
+class DeploymentSettingsTests(APITestCase):
+    """과거 조용히 무시되던 설정이 다시 깨지지 않도록 고정한다."""
+
+    def test_legacy_staticfiles_storage_setting_is_not_used(self):
+        # Django 5.1+는 STATICFILES_STORAGE를 무시한다. STORAGES만 써야 한다.
+        from django.conf import settings
+
+        self.assertNotIn("STATICFILES_STORAGE", dir(settings._wrapped))
+        self.assertIn("staticfiles", settings.STORAGES)
+
+    def test_throttle_cache_is_shared_across_workers(self):
+        # LocMemCache는 gunicorn worker마다 따로 세므로 throttle 한도가 무력화된다.
+        from django.conf import settings
+
+        backend = settings.CACHES["default"]["BACKEND"]
+        self.assertNotIn("locmem", backend.lower())
+
+
+class TokenExpiryTests(ThrottleResetMixin, APITestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_user(username="tok", password="Tok!pass12345")
+
+    def _login(self):
+        return self.client.post(
+            "/api/users/login/", {"username": "tok", "password": "Tok!pass12345"}, format="json"
+        )
+
+    def _age_token(self, key, days):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        Token.objects.filter(key=key).update(created=timezone.now() - timedelta(days=days))
+
+    def test_expired_token_is_rejected_and_deleted(self):
+        key = self._login().data["token"]
+        self._age_token(key, 30)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {key}")
+        res = self.client.get("/api/users/profile/")
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertFalse(Token.objects.filter(key=key).exists())
+
+    def test_login_reissues_expired_token(self):
+        old = self._login().data["token"]
+        self._age_token(old, 30)
+        new = self._login().data["token"]
+        self.assertNotEqual(old, new)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {new}")
+        self.assertEqual(self.client.get("/api/users/profile/").status_code, status.HTTP_200_OK)

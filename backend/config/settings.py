@@ -44,7 +44,17 @@ if not SECRET_KEY:
 ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", "localhost,127.0.0.1")
 
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+# low | medium | high — 로드맵 초안은 깊은 추론보다 형식 준수가 중요해 low로 비용을 아낀다
+ANTHROPIC_EFFORT = os.getenv("ANTHROPIC_EFFORT", "low")
+
+# 로그인 토큰 유효 기간(일). 지나면 다시 로그인해야 한다.
+TOKEN_TTL_DAYS = int(os.getenv("TOKEN_TTL_DAYS", "14"))
+
+# 사용자 1명이 하루에 생성할 수 있는 로드맵 수 (AI 비용 상한)
+ROADMAP_DAILY_LIMIT = int(os.getenv("ROADMAP_DAILY_LIMIT", "5"))
+# True면 백그라운드 스레드 대신 요청 안에서 바로 생성한다 (테스트용)
+ROADMAP_GENERATION_INLINE = _env_bool("ROADMAP_GENERATION_INLINE", False)
 
 
 # Application definition
@@ -143,14 +153,37 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+
+# ⚠️ STATICFILES_STORAGE는 Django 5.1에서 제거되어 5.2에서는 조용히 무시된다. STORAGES를 쓸 것.
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {
+        'BACKEND': (
+            # 테스트·로컬에서는 collectstatic 없이도 동작하도록 Manifest를 쓰지 않는다
+            'django.contrib.staticfiles.storage.StaticFilesStorage'
+            if DEBUG
+            else 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+        ),
+    },
+}
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
+# throttle 카운터를 gunicorn worker 간에 공유하려면 프로세스 밖 캐시가 필요하다.
+# (기본 LocMemCache는 worker마다 따로 세서 한도가 worker 수만큼 늘어나고 재시작 시 초기화된다)
+# 테이블은 users/migrations/0001_create_cache_table.py 가 migrate 시 만든다.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'django_cache',
+    }
+}
+
+
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework.authentication.TokenAuthentication',
+        'users.authentication.ExpiringTokenAuthentication',
         'rest_framework.authentication.SessionAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [

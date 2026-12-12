@@ -7,16 +7,20 @@ import { AppHeader } from '@/app/components/Header'
 import { CATEGORY_COLORS, DEFAULT_CATEGORY_COLOR, statusInfo } from '@/lib/constants'
 import { useRequireAuth } from '@/lib/useAuth'
 
+/** 생성이 끝나지 않은 로드맵은 학습 상태 대신 생성 상태를 보여준다 */
+const GENERATION_BADGES = {
+  pending: { label: '생성 중', color: 'bg-indigo-100 text-indigo-700' },
+  failed: { label: '생성 실패', color: 'bg-red-100 text-red-700' },
+}
+
 function RoadmapCard({ roadmap, onDelete, onError }) {
   const router = useRouter()
   const [deleting, setDeleting] = useState(false)
 
   // 완료된 체크리스트 비율 계산
-  const totalChecks = roadmap.weeks?.reduce((sum, w) => sum + (w.checklists?.length || 0), 0) || 0
-  const doneChecks = roadmap.weeks?.reduce(
-    (sum, w) => sum + (w.checklists?.filter((c) => c.is_completed).length || 0),
-    0
-  ) || 0
+  // 목록 API가 DB에서 집계한 값을 그대로 쓴다 (주차 데이터는 목록에 없다)
+  const totalChecks = roadmap.total_checklists || 0
+  const doneChecks = roadmap.completed_checklists || 0
   const progress = totalChecks > 0 ? Math.round((doneChecks / totalChecks) * 100) : 0
 
   const handleDelete = async (e) => {
@@ -33,7 +37,7 @@ function RoadmapCard({ roadmap, onDelete, onError }) {
   }
 
   const categoryColor = CATEGORY_COLORS[roadmap.category] || DEFAULT_CATEGORY_COLOR
-  const status = statusInfo(roadmap.status)
+  const status = GENERATION_BADGES[roadmap.generation_status] || statusInfo(roadmap.status)
 
   return (
     <div
@@ -64,7 +68,7 @@ function RoadmapCard({ roadmap, onDelete, onError }) {
           <span aria-hidden="true">📅</span> {roadmap.duration_weeks}주
         </span>
         <span>
-          <span aria-hidden="true">⏱</span> 하루 {roadmap.daily_hours}시간
+          <span aria-hidden="true">⏱</span> 하루 {Number(roadmap.daily_hours)}시간
         </span>
         <span>
           <span aria-hidden="true">📊</span> {roadmap.current_level}
@@ -100,6 +104,9 @@ function RoadmapCard({ roadmap, onDelete, onError }) {
 export default function DashboardPage() {
   const { checked, username, handleAuthError, logout } = useRequireAuth()
   const [roadmaps, setRoadmaps] = useState([])
+  const [totalCount, setTotalCount] = useState(0)
+  const [nextPage, setNextPage] = useState(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -108,8 +115,11 @@ export default function DashboardPage() {
     let cancelled = false
     ;(async () => {
       try {
-        const data = await api.getRoadmaps()
-        if (!cancelled) setRoadmaps(Array.isArray(data) ? data : data.results || [])
+        const data = await api.getRoadmaps(1)
+        if (cancelled) return
+        setRoadmaps(data.results)
+        setTotalCount(data.count)
+        setNextPage(data.next ? 2 : null)
       } catch (err) {
         if (handleAuthError(err) || cancelled) return
         setError(err.message || '로드맵을 불러오지 못했습니다.')
@@ -122,8 +132,29 @@ export default function DashboardPage() {
     }
   }, [checked, handleAuthError])
 
+  const loadMore = async () => {
+    if (!nextPage) return
+    setLoadingMore(true)
+    try {
+      const data = await api.getRoadmaps(nextPage)
+      // 사이에 삭제가 있었으면 페이지 경계가 밀려 중복이 생길 수 있어 id로 거른다
+      setRoadmaps((prev) => {
+        const seen = new Set(prev.map((r) => r.id))
+        return [...prev, ...data.results.filter((r) => !seen.has(r.id))]
+      })
+      setTotalCount(data.count)
+      setNextPage(data.next ? nextPage + 1 : null)
+    } catch (err) {
+      if (handleAuthError(err)) return
+      setError(err.message || '로드맵을 더 불러오지 못했습니다.')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
   const handleDelete = (id) => {
     setRoadmaps((prev) => prev.filter((r) => r.id !== id))
+    setTotalCount((n) => Math.max(0, n - 1))
   }
 
   const handleCardError = (err) => {
@@ -151,7 +182,7 @@ export default function DashboardPage() {
         <div className="flex items-center justify-between mb-8">
           <div>
             <h1 className="text-2xl font-bold text-gray-900">내 학습 로드맵</h1>
-            <p className="text-gray-500 text-sm mt-1">총 {roadmaps.length}개의 로드맵</p>
+            <p className="text-gray-500 text-sm mt-1">총 {totalCount}개의 로드맵</p>
           </div>
           <Link href="/create" className="btn-primary flex items-center gap-2">
             <span>+</span>
@@ -196,6 +227,19 @@ export default function DashboardPage() {
               <div aria-hidden="true" className="w-12 h-12 rounded-full border-2 border-current flex items-center justify-center text-2xl">+</div>
               <span className="text-sm font-medium">새 로드맵 추가</span>
             </Link>
+          </div>
+        )}
+
+        {nextPage && (
+          <div className="text-center mt-8">
+            <button
+              type="button"
+              onClick={loadMore}
+              disabled={loadingMore}
+              className="btn-secondary disabled:opacity-60"
+            >
+              {loadingMore ? '불러오는 중...' : `더 보기 (${roadmaps.length}/${totalCount})`}
+            </button>
           </div>
         )}
       </main>

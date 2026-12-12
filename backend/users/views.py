@@ -14,6 +14,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 
+from .authentication import is_token_expired
+
 MAX_USERNAME_LENGTH = 150
 
 
@@ -102,6 +104,10 @@ def login_view(request):
         )
 
     token, _ = Token.objects.get_or_create(user=user)
+    if is_token_expired(token):
+        # 만료된 토큰을 그대로 돌려주면 곧바로 401이 난다. 새로 발급한다.
+        token.delete()
+        token = Token.objects.create(user=user)
 
     return Response({'token': token.key, 'user': _user_payload(user)})
 

@@ -1,72 +1,31 @@
-import json
 import logging
+from datetime import timedelta
 
-import anthropic
 from django.conf import settings
-from django.db import transaction
+from django.db.models import Count, Q
 from django.utils import timezone
-from rest_framework import permissions, status, viewsets
+from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from .generation import RESOURCE_TYPES, expire_stale_generations, start_generation
 from .models import Checklist, Roadmap, Week
-from .serializers import ChecklistSerializer, RoadmapSerializer, WeekSerializer
+from .serializers import (
+    ChecklistSerializer,
+    RoadmapListSerializer,
+    RoadmapSerializer,
+    WeekSerializer,
+)
 
 logger = logging.getLogger(__name__)
 
-# AI 생성 입력 허용 범위 (프론트 슬라이더 범위와 일치시킬 것)
-MIN_WEEKS, MAX_WEEKS = 1, 16
-MIN_DAILY_HOURS, MAX_DAILY_HOURS = 0.5, 12
+# AI 생성 입력 허용 범위. 프론트는 /meta API로 이 값을 받아 쓴다 (하드코딩 금지).
+MIN_WEEKS, MAX_WEEKS = Roadmap.MIN_WEEKS, Roadmap.MAX_WEEKS
+MIN_DAILY_HOURS, MAX_DAILY_HOURS, DAILY_HOURS_STEP = 0.5, 8, 0.5
 MAX_GOAL_LENGTH = 500
 
 VALID_CATEGORIES = {value for value, _ in Roadmap.CATEGORY_CHOICES}
 VALID_LEVELS = {value for value, _ in Roadmap.LEVEL_CHOICES}
-
-# 프론트가 렌더링할 수 있는 자료 형태 (roadmaps/[id] 페이지 기준)
-RESOURCE_TYPES = {"video", "article", "course", "book", "docs"}
-
-PROMPT_TEMPLATE = """당신은 학습 로드맵 전문가입니다.
-아래 정보를 바탕으로 상세한 학습 로드맵을 JSON 형식으로 생성해주세요.
-
-목표: {goal}
-카테고리: {category}
-기간: {duration_weeks}주
-하루 학습 시간: {daily_hours}시간
-현재 수준: {current_level}
-
-정확히 {duration_weeks}개의 주차를 생성하고, 각 주차마다 다음을 포함하세요:
-1. 주차 제목
-2. 학습 내용 설명 (200자 이내)
-3. 예상 소요 시간
-4. 실제로 접근 가능한 학습 자료 2-3개
-5. 실습 프로젝트
-6. 체크리스트 3개
-
-설명 없이 JSON만 출력하세요:
-{{
-  "roadmap_title": "제목",
-  "weeks": [
-    {{
-      "week_number": 1,
-      "title": "1주차 제목",
-      "description": "설명",
-      "estimated_hours": 10,
-      "resources": [{{"title": "자료명", "url": "https://example.com", "type": "video"}}],
-      "project_suggestion": "프로젝트",
-      "checklists": ["항목1", "항목2", "항목3"]
-    }}
-  ]
-}}"""
-
-
-def _extract_json(text: str) -> str:
-    """모델 응답에서 JSON 본문만 추출한다."""
-    if "```json" in text:
-        return text.split("```json", 1)[1].split("```", 1)[0].strip()
-    if "```" in text:
-        return text.split("```", 1)[1].split("```", 1)[0].strip()
-    return text.strip()
-
 
 class OwnedByUserMixin:
     """
@@ -82,27 +41,73 @@ class OwnedByUserMixin:
         return self.queryset.filter(**{self.owner_lookup: self.request.user})
 
 
-class RoadmapViewSet(viewsets.ModelViewSet):
-    serializer_class = RoadmapSerializer
+class RoadmapViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """
+    로드맵은 generate로만 만든다 (일반 POST 생성 없음).
+    수정은 제목·학습 상태만 가능하다 (serializers.ROADMAP_WRITABLE_FIELDS).
+    """
+
     permission_classes = [permissions.IsAuthenticated]
 
+    def get_serializer_class(self):
+        return RoadmapListSerializer if self.action == "list" else RoadmapSerializer
+
     def get_queryset(self):
-        # 중첩 직렬화(weeks → checklists)로 인한 N+1 쿼리 방지
-        return Roadmap.objects.filter(user=self.request.user).prefetch_related(
-            "weeks__checklists"
+        expire_stale_generations(self.request.user)
+        queryset = Roadmap.objects.filter(user=self.request.user)
+        if self.action == "list":
+            # 목록은 주차 내용 없이 진도 집계만 DB에서 계산한다
+            return queryset.annotate(
+                total_checklists=Count("weeks__checklists"),
+                completed_checklists=Count(
+                    "weeks__checklists", filter=Q(weeks__checklists__is_completed=True)
+                ),
+            )
+        # 상세는 중첩 직렬화(weeks → checklists)로 인한 N+1 쿼리를 막는다
+        return queryset.prefetch_related("weeks__checklists")
+
+    @action(detail=False, methods=["get"])
+    def meta(self, request):
+        """생성 화면이 쓰는 선택지·입력 범위. 백엔드가 단일 출처다."""
+        return Response(
+            {
+                "categories": [value for value, _ in Roadmap.CATEGORY_CHOICES],
+                "levels": [value for value, _ in Roadmap.LEVEL_CHOICES],
+                "statuses": [
+                    {"value": value, "label": label} for value, label in Roadmap.STATUS_CHOICES
+                ],
+                "resource_types": sorted(RESOURCE_TYPES),
+                "duration_weeks": {"min": MIN_WEEKS, "max": MAX_WEEKS, "step": 1},
+                "daily_hours": {
+                    "min": MIN_DAILY_HOURS,
+                    "max": MAX_DAILY_HOURS,
+                    "step": DAILY_HOURS_STEP,
+                },
+                "max_goal_length": MAX_GOAL_LENGTH,
+                "daily_generation_limit": settings.ROADMAP_DAILY_LIMIT,
+            }
         )
 
     def get_throttles(self):
-        if self.action == "generate":
+        # AI 호출은 건당 비용이 발생하므로 재시도도 같은 한도를 공유한다
+        if self.action in ("generate", "retry"):
             self.throttle_scope = "roadmap_generate"
         return super().get_throttles()
 
-    def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
-
     @action(detail=False, methods=["post"])
     def generate(self, request):
-        """Claude API로 학습 로드맵을 생성한다."""
+        """
+        AI 로드맵 생성을 시작한다.
+
+        생성은 백그라운드에서 진행되므로 즉시 202와 pending 상태의 로드맵을 돌려준다.
+        프론트는 상세 API를 폴링해 generation_status가 바뀌기를 기다린다.
+        """
         params, error = self._validate_generate_input(request.data)
         if error:
             return Response({"error": error}, status=status.HTTP_400_BAD_REQUEST)
@@ -114,36 +119,48 @@ class RoadmapViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        try:
-            client = anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY)
-            message = client.messages.create(
-                model=settings.ANTHROPIC_MODEL,
-                max_tokens=8000,
-                messages=[{"role": "user", "content": PROMPT_TEMPLATE.format(**params)}],
-            )
-            roadmap_data = json.loads(_extract_json(message.content[0].text))
-        except anthropic.APIStatusError:
-            logger.exception("Anthropic API 호출 실패")
-            return Response(
-                {"error": "AI 서비스 응답에 실패했습니다. 잠시 후 다시 시도해주세요."},
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-        except (json.JSONDecodeError, IndexError, KeyError):
-            logger.exception("AI 응답 파싱 실패")
-            return Response(
-                {"error": "AI 응답을 해석하지 못했습니다. 다시 시도해주세요."},
-                status=status.HTTP_502_BAD_GATEWAY,
-            )
-        except Exception:
-            logger.exception("로드맵 생성 중 예기치 못한 오류")
-            return Response(
-                {"error": "로드맵 생성에 실패했습니다. 다시 시도해주세요."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+        limit_error = self._daily_limit_error(request.user)
+        if limit_error:
+            return limit_error
 
-        roadmap = self._persist_roadmap(request.user, params, roadmap_data)
-        serializer = self.get_serializer(roadmap)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        roadmap = Roadmap.objects.create(
+            user=request.user,
+            title=params["goal"][:200],
+            generation_status=Roadmap.GENERATION_PENDING,
+            **params,
+        )
+        start_generation(roadmap.id)
+        roadmap.refresh_from_db()
+        return Response(self.get_serializer(roadmap).data, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=["post"])
+    def retry(self, request, pk=None):
+        """생성에 실패한 로드맵을 같은 입력으로 다시 생성한다."""
+        roadmap = self.get_object()
+        if roadmap.generation_status != Roadmap.GENERATION_FAILED:
+            return Response(
+                {"error": "생성에 실패한 로드맵만 다시 시도할 수 있습니다."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        roadmap.generation_status = Roadmap.GENERATION_PENDING
+        roadmap.generation_error = ""
+        roadmap.save(update_fields=["generation_status", "generation_error", "updated_at"])
+        start_generation(roadmap.id)
+        roadmap.refresh_from_db()
+        return Response(self.get_serializer(roadmap).data, status=status.HTTP_202_ACCEPTED)
+
+    @staticmethod
+    def _daily_limit_error(user):
+        """프로세스·재시작과 무관하게 DB 기준으로 사용자별 하루 생성 수를 제한한다."""
+        since = timezone.now() - timedelta(days=1)
+        used = Roadmap.objects.filter(user=user, created_at__gte=since).count()
+        if used >= settings.ROADMAP_DAILY_LIMIT:
+            limit = settings.ROADMAP_DAILY_LIMIT
+            return Response(
+                {"error": f"로드맵은 하루 {limit}개까지 생성할 수 있습니다."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        return None
 
     @staticmethod
     def _validate_generate_input(data):
@@ -183,91 +200,16 @@ class RoadmapViewSet(viewsets.ModelViewSet):
             "current_level": current_level,
         }, None
 
-    @staticmethod
-    def _normalize_resources(raw):
-        """
-        AI가 돌려준 학습 자료를 프론트가 렌더링할 수 있는 형태로 정규화한다.
 
-        모델이 문자열 배열이나 키가 빠진 객체를 반환해도 상세 페이지가
-        깨지지 않도록, 여기서 {title, url, type} 형태로 맞춘다.
-        """
-        if not isinstance(raw, list):
-            return []
+class WeekViewSet(
+    OwnedByUserMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """주차는 AI가 만든다. 사용자는 제목·설명 등 내용만 고칠 수 있다 (생성·삭제 없음)."""
 
-        normalized = []
-        for item in raw:
-            if isinstance(item, str):
-                title, url, type_ = item.strip(), "", "docs"
-            elif isinstance(item, dict):
-                title = str(item.get("title") or item.get("name") or "").strip()
-                url = str(item.get("url") or "").strip()
-                type_ = str(item.get("type") or "docs").strip().lower()
-            else:
-                continue
-
-            if not title:
-                continue
-            if not url.startswith(("http://", "https://")):
-                url = ""
-            normalized.append(
-                {
-                    "title": title[:200],
-                    "url": url,
-                    "type": type_ if type_ in RESOURCE_TYPES else "docs",
-                }
-            )
-        return normalized
-
-    @staticmethod
-    @transaction.atomic
-    def _persist_roadmap(user, params, roadmap_data):
-        """AI 응답을 DB에 저장한다. 중간 실패 시 전체 롤백된다."""
-        roadmap = Roadmap.objects.create(
-            user=user,
-            title=roadmap_data.get("roadmap_title") or params["goal"],
-            **params,
-        )
-
-        seen_week_numbers = set()
-        for index, week_data in enumerate(roadmap_data.get("weeks", []), start=1):
-            # 모델이 주차 번호를 중복/누락해도 유니크 제약을 위반하지 않도록 보정
-            try:
-                week_number = int(week_data.get("week_number", index))
-            except (TypeError, ValueError):
-                week_number = index
-            if week_number in seen_week_numbers:
-                week_number = index
-            seen_week_numbers.add(week_number)
-
-            try:
-                estimated_hours = int(week_data.get("estimated_hours", 10))
-            except (TypeError, ValueError):
-                estimated_hours = 10
-
-            week = Week.objects.create(
-                roadmap=roadmap,
-                week_number=week_number,
-                title=str(week_data.get("title", ""))[:200],
-                description=week_data.get("description", ""),
-                estimated_hours=estimated_hours,
-                resources=RoadmapViewSet._normalize_resources(
-                    week_data.get("resources")
-                ),
-                project_suggestion=week_data.get("project_suggestion", ""),
-            )
-
-            Checklist.objects.bulk_create(
-                [
-                    Checklist(week=week, content=str(content)[:500])
-                    for content in week_data.get("checklists", [])
-                    if content
-                ]
-            )
-
-        return roadmap
-
-
-class WeekViewSet(OwnedByUserMixin, viewsets.ModelViewSet):
     queryset = Week.objects.all()
     serializer_class = WeekSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -275,6 +217,8 @@ class WeekViewSet(OwnedByUserMixin, viewsets.ModelViewSet):
 
 
 class ChecklistViewSet(OwnedByUserMixin, viewsets.ModelViewSet):
+    """체크리스트 항목은 추가·수정·삭제할 수 있다. 완료 여부는 toggle_complete로만 바꾼다."""
+
     queryset = Checklist.objects.all()
     serializer_class = ChecklistSerializer
     permission_classes = [permissions.IsAuthenticated]

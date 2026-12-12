@@ -1,14 +1,25 @@
 'use client'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { useRouter } from 'next/navigation'
 import { api, clearSession } from '@/lib/api'
 
 /**
  * 토큰은 localStorage에만 있으므로 서버 렌더 시점에는 알 수 없다.
- * 따라서 판별은 항상 마운트 이후(useEffect)에 한다.
+ * useSyncExternalStore로 읽어 서버/하이드레이션 중에는 undefined(미확인),
+ * 클라이언트에서는 실제 값(없으면 null)을 받는다.
  */
-const hasToken = () =>
-  typeof window !== 'undefined' && !!localStorage.getItem('authToken')
+const subscribe = (callback) => {
+  window.addEventListener('storage', callback)
+  return () => window.removeEventListener('storage', callback)
+}
+
+function useStoredValue(key) {
+  return useSyncExternalStore(
+    subscribe,
+    () => localStorage.getItem(key),
+    () => undefined
+  )
+}
 
 /**
  * 로그인이 필요한 페이지에서 사용한다.
@@ -17,17 +28,14 @@ const hasToken = () =>
  */
 export function useRequireAuth() {
   const router = useRouter()
-  const [checked, setChecked] = useState(false)
-  const [username, setUsername] = useState('')
+  const token = useStoredValue('authToken')
+  const storedUsername = useStoredValue('username')
+  const checked = !!token
+  const username = storedUsername || '사용자'
 
   useEffect(() => {
-    if (!hasToken()) {
-      router.replace('/auth')
-      return
-    }
-    setUsername(localStorage.getItem('username') || '사용자')
-    setChecked(true)
-  }, [router])
+    if (token === null) router.replace('/auth')
+  }, [token, router])
 
   /** 401/403이면 세션을 정리하고 로그인 화면으로 보낸다. 처리했으면 true. */
   const handleAuthError = useCallback(
@@ -52,7 +60,5 @@ export function useRequireAuth() {
 
 /** 로그인 여부만 알면 되는 공개 페이지(랜딩, 인증)에서 사용한다. */
 export function useIsLoggedIn() {
-  const [loggedIn, setLoggedIn] = useState(false)
-  useEffect(() => setLoggedIn(hasToken()), [])
-  return loggedIn
+  return !!useStoredValue('authToken')
 }

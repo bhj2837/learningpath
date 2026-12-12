@@ -7,15 +7,16 @@ import { api } from '@/lib/api'
 function AuthForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const [tab, setTab] = useState('login')
+  const [tab, setTab] = useState(() =>
+    searchParams.get('tab') === 'register' ? 'register' : 'login'
+  )
   const [form, setForm] = useState({ username: '', email: '', password: '' })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (searchParams.get('tab') === 'register') setTab('register')
     if (localStorage.getItem('authToken')) router.replace('/dashboard')
-  }, [searchParams, router])
+  }, [router])
 
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value })

@@ -1,15 +1,9 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { api } from '@/lib/api'
 import { BackHeader } from '@/app/components/Header'
-import {
-  CATEGORIES,
-  DAILY_HOURS,
-  DURATION,
-  GOAL_EXAMPLES,
-  LEVELS,
-} from '@/lib/constants'
+import { GOAL_EXAMPLES } from '@/lib/constants'
 import { useRequireAuth } from '@/lib/useAuth'
 
 export default function CreatePage() {
@@ -17,34 +11,38 @@ export default function CreatePage() {
   const { checked, handleAuthError } = useRequireAuth()
   const [form, setForm] = useState({
     goal: '',
-    category: CATEGORIES[0],
+    category: '',
     duration_weeks: 4,
     daily_hours: 2,
-    current_level: LEVELS[1],
+    current_level: '',
   })
   const [loading, setLoading] = useState(false)
-  const [loadingMsg, setLoadingMsg] = useState('')
   const [error, setError] = useState('')
+  // 선택지·입력 범위는 백엔드(/meta)가 단일 출처다. 프론트에 하드코딩하지 않는다.
+  const [meta, setMeta] = useState(null)
 
-  // 로딩 중 메시지 순환
   useEffect(() => {
-    if (!loading) return
-    const messages = [
-      '🤖 AI가 목표를 분석하고 있어요...',
-      '📚 최적의 학습 순서를 설계 중이에요...',
-      '🎯 주차별 커리큘럼을 구성하고 있어요...',
-      '🔗 학습 자료를 선별하고 있어요...',
-      '✅ 체크리스트를 작성하고 있어요...',
-      '🎉 거의 완성됐어요! 조금만 기다려주세요...',
-    ]
-    let i = 0
-    setLoadingMsg(messages[0])
-    const interval = setInterval(() => {
-      i = (i + 1) % messages.length
-      setLoadingMsg(messages[i])
-    }, 5000)
-    return () => clearInterval(interval)
-  }, [loading])
+    if (!checked) return
+    let cancelled = false
+    api
+      .getMeta()
+      .then((data) => {
+        if (cancelled) return
+        setMeta(data)
+        setForm((prev) => ({
+          ...prev,
+          category: prev.category || data.categories[0],
+          current_level: prev.current_level || data.levels[Math.min(1, data.levels.length - 1)],
+        }))
+      })
+      .catch((err) => {
+        if (handleAuthError(err) || cancelled) return
+        setError(err.message || '생성 옵션을 불러오지 못했습니다.')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [checked, handleAuthError])
 
   const NUMERIC_FIELDS = ['duration_weeks', 'daily_hours']
 
@@ -64,6 +62,7 @@ export default function CreatePage() {
     setLoading(true)
     setError('')
     try {
+      // 생성은 서버에서 백그라운드로 진행된다. 상세 화면이 완료될 때까지 폴링한다.
       const roadmap = await api.generateRoadmap({ ...form, goal })
       router.push(`/roadmaps/${roadmap.id}`)
     } catch (err) {
@@ -75,27 +74,14 @@ export default function CreatePage() {
 
   if (!checked) return null
 
-  if (loading) {
+  if (!meta) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-indigo-50 to-purple-50 flex items-center justify-center px-6">
-        <div role="status" aria-live="polite" className="text-center max-w-sm">
-          <div aria-hidden="true" className="relative w-24 h-24 mx-auto mb-8">
-            <div className="absolute inset-0 rounded-full border-4 border-indigo-200" />
-            <div className="absolute inset-0 rounded-full border-4 border-indigo-600 border-t-transparent animate-spin" />
-            <div className="absolute inset-0 flex items-center justify-center text-3xl">🤖</div>
-          </div>
-          <h2 className="text-xl font-bold text-gray-900 mb-3">로드맵 생성 중</h2>
-          <p className="text-gray-500 text-sm leading-relaxed mb-2">{loadingMsg}</p>
-          <p className="text-xs text-gray-400">약 30초 정도 소요됩니다</p>
-          <div className="mt-6 bg-white rounded-2xl p-4 border border-indigo-100">
-            <p className="text-sm text-gray-600 font-medium">&ldquo;{form.goal}&rdquo;</p>
-            <div className="flex gap-2 mt-2 justify-center flex-wrap">
-              <span className="badge bg-indigo-100 text-indigo-700">{form.category}</span>
-              <span className="badge bg-purple-100 text-purple-700">{form.duration_weeks}주</span>
-              <span className="badge bg-blue-100 text-blue-700">{form.current_level}</span>
-            </div>
-          </div>
-        </div>
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center px-6">
+        {error ? (
+          <p role="alert" className="text-red-600 text-sm">{error}</p>
+        ) : (
+          <div className="animate-spin rounded-full h-10 w-10 border-2 border-indigo-600 border-t-transparent" />
+        )}
       </div>
     )
   }
@@ -125,7 +111,7 @@ export default function CreatePage() {
               placeholder="예: React를 배워서 웹 개발을 시작하고 싶어요"
               className="input-field resize-none"
               rows={3}
-              maxLength={500}
+              maxLength={meta.max_goal_length}
               required
             />
             <div className="flex flex-wrap gap-2 mt-3">
@@ -150,7 +136,7 @@ export default function CreatePage() {
                 <span aria-hidden="true">📂</span> 카테고리
               </legend>
               <div className="flex flex-wrap gap-2">
-                {CATEGORIES.map((cat) => (
+                {meta.categories.map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -173,7 +159,7 @@ export default function CreatePage() {
                 <span aria-hidden="true">📊</span> 현재 수준
               </legend>
               <div className="flex flex-wrap gap-2">
-                {LEVELS.map((level) => (
+                {meta.levels.map((level) => (
                   <button
                     key={level}
                     type="button"
@@ -203,16 +189,16 @@ export default function CreatePage() {
                 id="duration_weeks"
                 type="range"
                 name="duration_weeks"
-                min={DURATION.min}
-                max={DURATION.max}
-                step={DURATION.step}
+                min={meta.duration_weeks.min}
+                max={meta.duration_weeks.max}
+                step={meta.duration_weeks.step}
                 value={form.duration_weeks}
                 onChange={handleChange}
                 className="w-full accent-indigo-600"
               />
               <div className="flex justify-between text-xs text-gray-400 mt-1">
-                <span>{DURATION.min}주</span>
-                <span>{DURATION.max}주</span>
+                <span>{meta.duration_weeks.min}주</span>
+                <span>{meta.duration_weeks.max}주</span>
               </div>
             </div>
 
@@ -225,16 +211,16 @@ export default function CreatePage() {
                 id="daily_hours"
                 type="range"
                 name="daily_hours"
-                min={DAILY_HOURS.min}
-                max={DAILY_HOURS.max}
-                step={DAILY_HOURS.step}
+                min={meta.daily_hours.min}
+                max={meta.daily_hours.max}
+                step={meta.daily_hours.step}
                 value={form.daily_hours}
                 onChange={handleChange}
                 className="w-full accent-indigo-600"
               />
               <div className="flex justify-between text-xs text-gray-400 mt-1">
-                <span>{DAILY_HOURS.min}시간</span>
-                <span>{DAILY_HOURS.max}시간</span>
+                <span>{meta.daily_hours.min}시간</span>
+                <span>{meta.daily_hours.max}시간</span>
               </div>
             </div>
           </div>
@@ -262,8 +248,12 @@ export default function CreatePage() {
             </div>
           )}
 
-          <button type="submit" className="btn-primary w-full py-4 text-base">
-            🤖 AI로 로드맵 생성하기
+          <button
+            type="submit"
+            disabled={loading}
+            className="btn-primary w-full py-4 text-base disabled:opacity-60"
+          >
+            {loading ? '생성 요청 중...' : '🤖 AI로 로드맵 생성하기'}
           </button>
         </form>
       </main>
